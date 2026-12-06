@@ -1,0 +1,6 @@
+{
+  "name": "GLOUX.INC — Calibre GX-01",
+  "description": "Interactive 3D horological experience and engineering blueprint explorer for the GLOUX Calibre GX-01 manual-wind mechanical chronograph.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

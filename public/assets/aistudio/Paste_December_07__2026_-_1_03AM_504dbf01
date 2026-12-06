@@ -1,0 +1,2578 @@
+import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react';
+import * as THREE from 'three';
+
+/**
+ * ============================================================================
+ * GLOUX.INC — MASTER HOROLOGICAL EXPERIENCE (CALIBRE GX-01)
+ * Single-file React + Three.js + WebGL Shaders + Smooth Scroll Engine
+ * ============================================================================
+ */
+
+// ----------------------------------------------------------------------------
+// 1. FONT & GLOBAL STYLE INJECTION
+// ----------------------------------------------------------------------------
+const injectFontsAndStyles = () => {
+  if (typeof document === 'undefined') return;
+  if (!document.getElementById('gloux-fonts')) {
+    const link = document.createElement('link');
+    link.id = 'gloux-fonts';
+    link.rel = 'stylesheet';
+    link.href =
+      'https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;0,700;1,400;1,600&family=Inter:wght@300;400;500;600&family=JetBrains+Mono:wght@300;400;500&family=Space+Grotesk:wght@400;500;600&display=swap';
+    document.head.appendChild(link);
+  }
+  if (!document.getElementById('gloux-custom-css')) {
+    const style = document.createElement('style');
+    style.id = 'gloux-custom-css';
+    style.textContent = `
+      :root {
+        --font-serif: 'Cormorant Garamond', Georgia, serif;
+        --font-sans: 'Space Grotesk', 'Inter', -apple-system, sans-serif;
+        --font-mono: 'JetBrains Mono', monospace;
+      }
+      html {
+        scroll-behavior: auto;
+        background-color: #06070a;
+        color: #f4f2ed;
+        font-family: var(--font-sans);
+        overflow-x: hidden;
+      }
+      body {
+        margin: 0;
+        padding: 0;
+        background-color: #06070a;
+        overflow-x: hidden;
+        -webkit-font-smoothing: antialiased;
+      }
+      .font-editorial { font-family: var(--font-serif); }
+      .font-tech { font-family: var(--font-sans); }
+      .font-mono-tech { font-family: var(--font-mono); }
+
+      /* Subtle paper texture overlay for Scene 01 Blueprint */
+      .drafting-paper-grain {
+        background-color: #f3ede0;
+        background-image:
+          radial-gradient(rgba(55, 48, 38, 0.055) 1px, transparent 0),
+          radial-gradient(rgba(120, 102, 78, 0.04) 1px, transparent 0),
+          linear-gradient(180deg, rgba(255,252,245,0.65) 0%, rgba(235,226,208,0.5) 100%);
+        background-size: 24px 24px, 13px 13px, 100% 100%;
+        background-position: 0 0, 6px 6px, 0 0;
+      }
+
+      /* Custom scrollbar */
+      ::-webkit-scrollbar { width: 5px; }
+      ::-webkit-scrollbar-track { background: #06070a; }
+      ::-webkit-scrollbar-thumb { background: rgba(244, 242, 237, 0.22); border-radius: 3px; }
+      ::-webkit-scrollbar-thumb:hover { background: rgba(244, 242, 237, 0.45); }
+
+      @keyframes pulseGlow {
+        0%, 100% { opacity: 0.55; }
+        50% { opacity: 1; }
+      }
+      .animate-pulse-subtle {
+        animation: pulseGlow 3.2s ease-in-out infinite;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+};
+
+// ----------------------------------------------------------------------------
+// 2. IRIDESCENT LIQUID / OIL-SLICK INTERFERENCE GLSL SHADERS (REF 01 & 04)
+// ----------------------------------------------------------------------------
+const LIQUID_VERTEX_SHADER = `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = vec4(position, 1.0);
+  }
+`;
+
+const LIQUID_FRAGMENT_SHADER = `
+  precision highp float;
+  varying vec2 vUv;
+
+  uniform float uTime;
+  uniform float uProgress;
+  uniform float uWaveFreq;
+  uniform float uColorShift;
+  uniform float uIntensity;
+  uniform vec2 uResolution;
+  uniform vec2 uMouse;
+
+  // Smooth 2D Simplex-like noise helpers
+  vec3 mod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+  vec2 mod289(vec2 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
+  vec3 permute(vec3 x) { return mod289(((x * 34.0) + 1.0) * x); }
+
+  float snoise(vec2 v) {
+    const vec4 C = vec4(0.211324865405187, 0.366025403784439,
+                       -0.577350269189626, 0.024390243902439);
+    vec2 i  = floor(v + dot(v, C.yy));
+    vec2 x0 = v -   i + dot(i, C.xx);
+    vec2 i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+    vec4 x12 = x0.xyxy + C.xxzz;
+    x12.xy -= i1;
+    i = mod289(i);
+    vec3 p = permute(permute(i.y + vec3(0.0, i1.y, 1.0)) + i.x + vec3(0.0, i1.x, 1.0));
+    vec3 m = max(0.5 - vec3(dot(x0,x0), dot(x12.xy,x12.xy), dot(x12.zw,x12.zw)), 0.0);
+    m = m * m;
+    m = m * m;
+    vec3 x = 2.0 * fract(p * C.www) - 1.0;
+    vec3 h = abs(x) - 0.5;
+    vec3 ox = floor(x + 0.5);
+    vec3 a0 = x - ox;
+    m *= 1.79284291400159 - 0.85373472095314 * (a0*a0 + h*h);
+    vec3 g;
+    g.x  = a0.x  * x0.x  + h.x  * x0.y;
+    g.yz = a0.yz * x12.xz + h.yz * x12.yw;
+    return 130.0 * dot(m, g);
+  }
+
+  // Thin-film oil-slick spectral interference palette (Ref 01 & Ref 04)
+  vec3 thinFilmPalette(float phase) {
+    // Rich chromatic ribbons: deep indigo -> cyan/emerald -> warm copper/amber -> violet
+    vec3 a = vec3(0.45, 0.48, 0.56);
+    vec3 b = vec3(0.48, 0.46, 0.44);
+    vec3 c = vec3(1.0, 1.0, 1.0);
+    vec3 d = vec3(0.02, 0.34, 0.67);
+    return a + b * cos(6.28318 * (c * phase + d));
+  }
+
+  void main() {
+    vec2 aspect = vec2(uResolution.x / max(uResolution.y, 1.0), 1.0);
+    vec2 uv = (vUv - 0.5) * aspect;
+    vec2 mouseOffset = (uMouse - 0.5) * 0.14;
+    uv += mouseOffset;
+
+    float t = uTime * 0.16;
+
+    // Domain warping for silky liquid marbling & chromatic wave ribbons
+    vec2 q = vec2(0.0);
+    q.x = snoise(uv * (1.25 * uWaveFreq) + vec2(0.0, t * 0.7));
+    q.y = snoise(uv * (1.25 * uWaveFreq) + vec2(5.2, -t * 0.55));
+
+    vec2 r = vec2(0.0);
+    r.x = snoise(uv * 1.9 + 2.4 * q + vec2(1.7 + uProgress * 1.8, t * 0.6));
+    r.y = snoise(uv * 1.9 + 2.4 * q + vec2(8.3 - uProgress * 1.4, -t * 0.5));
+
+    float f = snoise(uv * 1.4 + 2.1 * r + vec2(t * 0.35, -t * 0.25));
+
+    // Curved wave interference bands inspired by Ref 01 panels
+    float waveBand = sin((uv.x * 1.8 - uv.y * 1.4 + f * 2.3 + uProgress * 2.2) * 3.14159);
+    float ridge = smoothstep(0.18, 0.96, abs(waveBand));
+    float caustic = pow(max(0.0, 1.0 - abs(waveBand)), 3.2);
+
+    // Chromatic dispersion (slight RGB phase offset like liquid prism)
+    float phaseBase = f * 0.85 + r.x * 0.55 + uColorShift + uProgress * 0.65;
+    float colR = thinFilmPalette(phaseBase + 0.035).r;
+    float colG = thinFilmPalette(phaseBase).g;
+    float colB = thinFilmPalette(phaseBase - 0.045).b;
+    vec3 filmColor = vec3(colR, colG, colB);
+
+    // Emerald & cyan aurora highlights + warm copper/amber edge folds (Ref 01 & 04)
+    vec3 copperFold = vec3(0.95, 0.42, 0.18) * pow(max(0.0, sin(phaseBase * 9.0)), 4.0) * 0.55;
+    vec3 emeraldRibbon = vec3(0.12, 0.86, 0.68) * pow(max(0.0, cos(phaseBase * 7.5 + 1.1)), 4.0) * 0.45;
+    filmColor += copperFold + emeraldRibbon;
+
+    // Carve out deep obsidian negative space so the stopwatch stays the undisputed hero
+    float fluidMask = smoothstep(-0.15, 0.72, f * 0.7 + r.y * 0.5);
+    float ribbonMask = clamp(caustic * 0.85 + (1.0 - ridge) * 0.32, 0.0, 1.0);
+    float combinedMask = fluidMask * ribbonMask;
+
+    // Gentle vignette & central breathing room
+    float distFromCenter = length((vUv - 0.5) * vec2(1.15, 1.0));
+    float centerDim = smoothstep(0.12, 0.85, distFromCenter);
+    // In Scene 08 (uProgress > 0.85), shift dark pocket slightly left behind stopwatch
+    float leftPocket = smoothstep(0.10, 0.62, length((vUv - vec2(0.34, 0.5)) * aspect));
+    float spatialMask = mix(mix(0.45, 1.0, centerDim), mix(0.32, 1.0, leftPocket), smoothstep(0.82, 0.98, uProgress));
+
+    vec3 obsidian = vec3(0.022, 0.025, 0.036);
+    vec3 finalColor = mix(obsidian, filmColor * 0.92, combinedMask * uIntensity * spatialMask);
+
+    // Subtle analog film grain for tactile luxury finish
+    float grain = (fract(sin(dot(vUv * uResolution.xy + uTime * 37.0, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.024;
+    finalColor += grain;
+
+    gl_FragColor = vec4(max(finalColor, 0.0), 1.0);
+  }
+`;
+
+// ----------------------------------------------------------------------------
+// 3. PROCEDURAL HIGH-RES HOROLOGICAL TEXTURES (DIAL, GENEVA STRIPES, ENV MAP)
+// ----------------------------------------------------------------------------
+function createStopwatchDialTexture() {
+  const size = 2048;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  const cx = size / 2;
+  const cy = size / 2;
+  const radius = size * 0.475;
+
+  // 1. Warm porcelain-enamel off-white dial base (#f4f2ed) with subtle radial depth
+  const dialGrad = ctx.createRadialGradient(cx, cy - radius * 0.08, radius * 0.05, cx, cy, radius);
+  dialGrad.addColorStop(0, '#f8f6f1');
+  dialGrad.addColorStop(0.78, '#f2efe8');
+  dialGrad.addColorStop(0.96, '#e7e2d8');
+  dialGrad.addColorStop(1, '#d8d1c4');
+  ctx.fillStyle = dialGrad;
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Subtle concentric enamel micro-sheen
+  ctx.strokeStyle = 'rgba(30, 30, 32, 0.06)';
+  ctx.lineWidth = 2;
+  for (let r = radius * 0.15; r < radius * 0.95; r += 18) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // 2. Outer 1/5th-second graduation track (300 subdivisions, matching Reference Image 02)
+  const outerTrackR = radius * 0.905;
+  const innerTickR = radius * 0.855;
+  const majorTickR = radius * 0.825;
+
+  // Fine outer and inner railroad ring lines
+  ctx.strokeStyle = '#18191c';
+  ctx.lineWidth = 3.2;
+  ctx.beginPath();
+  ctx.arc(cx, cy, outerTrackR, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.arc(cx, cy, innerTickR, 0, Math.PI * 2);
+  ctx.stroke();
+
+  for (let i = 0; i < 300; i++) {
+    const angle = (i / 300) * Math.PI * 2 - Math.PI / 2;
+    const isFiveSec = i % 25 === 0;
+    const isOneSec = i % 5 === 0;
+
+    ctx.beginPath();
+    const rStart = outerTrackR;
+    const rEnd = isFiveSec ? majorTickR : isOneSec ? innerTickR - 10 : innerTickR;
+    ctx.moveTo(cx + Math.cos(angle) * rStart, cy + Math.sin(angle) * rStart);
+    ctx.lineTo(cx + Math.cos(angle) * rEnd, cy + Math.sin(angle) * rEnd);
+
+    ctx.strokeStyle = isFiveSec && i === 0 ? '#c8232c' : '#16171a';
+    ctx.lineWidth = isFiveSec ? 7.5 : isOneSec ? 4.2 : 2.1;
+    ctx.stroke();
+  }
+
+  // 3. Main Arabic numerals (60 in crimson red at top, 5..55 in crisp vintage black)
+  const numRadius = radius * 0.695;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  for (let s = 5; s <= 60; s += 5) {
+    const angle = (s / 60) * Math.PI * 2 - Math.PI / 2;
+    const nx = cx + Math.cos(angle) * numRadius;
+    const ny = cy + Math.sin(angle) * numRadius;
+
+    ctx.font = s === 60
+      ? '700 108px "Space Grotesk", "Inter", sans-serif'
+      : '600 98px "Space Grotesk", "Inter", sans-serif';
+    ctx.fillStyle = s === 60 ? '#c9232b' : '#16171b';
+    ctx.fillText(String(s), nx, ny);
+  }
+
+  // 4. Recessed Upper 30-Minute Subdial at 12 o'clock (exact Ref 02 placement)
+  const subCy = cy - radius * 0.345;
+  const subR = radius * 0.245;
+
+  // Subdial recessed bevel shadow
+  const subGrad = ctx.createRadialGradient(cx, subCy + 6, subR * 0.1, cx, subCy, subR);
+  subGrad.addColorStop(0, '#f5f3ee');
+  subGrad.addColorStop(0.86, '#ece8df');
+  subGrad.addColorStop(1, '#d5cfc2');
+  ctx.fillStyle = subGrad;
+  ctx.beginPath();
+  ctx.arc(cx, subCy, subR, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = '#25262b';
+  ctx.lineWidth = 2.6;
+  ctx.beginPath();
+  ctx.arc(cx, subCy, subR, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Subdial 30-minute ticks
+  for (let m = 0; m < 30; m++) {
+    const a = (m / 30) * Math.PI * 2 - Math.PI / 2;
+    const isThree = m % 3 === 0;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * (subR * 0.96), subCy + Math.sin(a) * (subR * 0.96));
+    ctx.lineTo(
+      cx + Math.cos(a) * (subR * (isThree ? 0.80 : 0.87)),
+      subCy + Math.sin(a) * (subR * (isThree ? 0.80 : 0.87))
+    );
+    ctx.strokeStyle = m === 0 ? '#c9232b' : '#1b1c20';
+    ctx.lineWidth = isThree ? 3.6 : 2.0;
+    ctx.stroke();
+  }
+
+  // Subdial numerals (3, 6, 9, 12, 15, 18, 21, 24, 27 and red 30)
+  for (let m = 3; m <= 30; m += 3) {
+    const a = (m / 30) * Math.PI * 2 - Math.PI / 2;
+    const tr = subR * 0.62;
+    ctx.font = m === 30
+      ? '700 38px "Space Grotesk", sans-serif'
+      : '600 35px "Space Grotesk", sans-serif';
+    ctx.fillStyle = m === 30 ? '#c9232b' : '#1b1c20';
+    ctx.fillText(String(m), cx + Math.cos(a) * tr, subCy + Math.sin(a) * tr);
+  }
+
+  // Subdial center brass/steel pivot ring
+  ctx.fillStyle = '#232429';
+  ctx.beginPath();
+  ctx.arc(cx, subCy, 14, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 5. Rebranded GLOUX Horological Cartouche & Vintage Typography (Lower Center)
+  const logoY = cy + radius * 0.255;
+
+  // Vintage geometric horology crest (inspired by classic 1960s chronograph shields)
+  ctx.save();
+  ctx.translate(cx, logoY);
+  ctx.strokeStyle = '#18191d';
+  ctx.lineWidth = 4.2;
+  ctx.beginPath();
+  ctx.moveTo(-118, -32);
+  ctx.lineTo(118, -32);
+  ctx.lineTo(118, 12);
+  ctx.lineTo(0, 44);
+  ctx.lineTo(-118, 12);
+  ctx.closePath();
+  ctx.stroke();
+
+  // Inner fine double border
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(-110, -25);
+  ctx.lineTo(110, -25);
+  ctx.lineTo(110, 8);
+  ctx.lineTo(0, 36);
+  ctx.lineTo(-110, 8);
+  ctx.closePath();
+  ctx.stroke();
+
+  // GLOUX Wordmark inside cartouche
+  ctx.fillStyle = '#15161a';
+  ctx.font = '700 48px "Space Grotesk", "Inter", sans-serif';
+  ctx.letterSpacing = '6px';
+  ctx.fillText('GLOUX', 4, 2);
+  ctx.restore();
+
+  // Secondary model inscription ("Chronographe" in clean vintage geometric script)
+  ctx.fillStyle = '#222328';
+  ctx.font = '500 44px "Cormorant Garamond", Georgia, serif';
+  ctx.fillText('Chronographe', cx, logoY + 86);
+
+  // Subtle Swiss horology micro-print at 6 o'clock edge
+  ctx.fillStyle = '#36383f';
+  ctx.font = '500 20px "JetBrains Mono", monospace';
+  ctx.fillText('CAL. GX-01  ·  17 JEWELS', cx, cy + radius * 0.805);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.anisotropy = 8;
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+function createGenevaStripesTexture() {
+  const size = 1024;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+
+  ctx.fillStyle = '#c8cbd2';
+  ctx.fillRect(0, 0, size, size);
+
+  const stripeWidth = 64;
+  for (let x = 0; x < size; x += stripeWidth) {
+    const grad = ctx.createLinearGradient(x, 0, x + stripeWidth, 0);
+    grad.addColorStop(0, '#9fa4ae');
+    grad.addColorStop(0.25, '#e4e7ed');
+    grad.addColorStop(0.5, '#f7f8fa');
+    grad.addColorStop(0.75, '#c2c6cf');
+    grad.addColorStop(1, '#989da8');
+    ctx.fillStyle = grad;
+    ctx.fillRect(x, 0, stripeWidth, size);
+
+    // Fine abrasive arc brushing within each rib
+    ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+    ctx.lineWidth = 1;
+    for (let y = -stripeWidth; y < size + stripeWidth; y += 6) {
+      ctx.beginPath();
+      ctx.arc(x + stripeWidth * 0.5, y, stripeWidth * 0.65, 0.15 * Math.PI, 0.85 * Math.PI);
+      ctx.stroke();
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(2, 2);
+  return tex;
+}
+
+function createStudioEnvironment(renderer) {
+  const pmremGenerator = new THREE.PMREMGenerator(renderer);
+  pmremGenerator.compileEquirectangularShader();
+
+  const envScene = new THREE.Scene();
+  envScene.background = new THREE.Color(0x0c0e14);
+
+  // Soft studio softboxes for crisp silver & sapphire reflections
+  const boxMat1 = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 2.45, 2.6) });
+  const box1 = new THREE.Mesh(new THREE.PlaneGeometry(14, 8), boxMat1);
+  box1.position.set(-7, 8, 9);
+  box1.lookAt(0, 0, 0);
+  envScene.add(box1);
+
+  const boxMat2 = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.4, 1.75, 2.1) });
+  const box2 = new THREE.Mesh(new THREE.PlaneGeometry(12, 10), boxMat2);
+  box2.position.set(10, -4, 7);
+  box2.lookAt(0, 0, 0);
+  envScene.add(box2);
+
+  // Warm rim highlight softbox
+  const boxMat3 = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.1, 1.65, 1.25) });
+  const box3 = new THREE.Mesh(new THREE.PlaneGeometry(10, 6), boxMat3);
+  box3.position.set(6, 9, -8);
+  box3.lookAt(0, 0, 0);
+  envScene.add(box3);
+
+  // Subtle iridescent bounce ring
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(0.55, 1.35, 1.45),
+    side: THREE.DoubleSide,
+  });
+  const ring = new THREE.Mesh(new THREE.RingGeometry(11, 13.5, 48), ringMat);
+  ring.position.set(0, 0, -10);
+  envScene.add(ring);
+
+  const envRT = pmremGenerator.fromScene(envScene, 0.035);
+  pmremGenerator.dispose();
+  return envRT.texture;
+}
+
+// ----------------------------------------------------------------------------
+// 4. PRECISION HOROLOGICAL GEAR & COMPONENT GEOMETRY BUILDERS (REF 02 & 03)
+// ----------------------------------------------------------------------------
+function createSpokedGearGeometry({
+  pitchRadius = 0.4,
+  teeth = 48,
+  toothDepth = 0.026,
+  thickness = 0.032,
+  spokes = 5,
+  rimWidth = 0.055,
+  hubRadius = 0.085,
+  boreRadius = 0.028,
+}) {
+  const shape = new THREE.Shape();
+  const outerR = pitchRadius + toothDepth * 0.5;
+  const rootR = pitchRadius - toothDepth * 0.5;
+  const step = (Math.PI * 2) / teeth;
+
+  for (let i = 0; i < teeth; i++) {
+    const a0 = i * step;
+    const a1 = a0 + step * 0.22;
+    const a2 = a0 + step * 0.36;
+    const a3 = a0 + step * 0.64;
+    const a4 = a0 + step * 0.78;
+
+    const p0x = Math.cos(a0) * rootR;
+    const p0y = Math.sin(a0) * rootR;
+    if (i === 0) shape.moveTo(p0x, p0y);
+    else shape.lineTo(p0x, p0y);
+
+    shape.lineTo(Math.cos(a1) * rootR, Math.sin(a1) * rootR);
+    shape.lineTo(Math.cos(a2) * outerR, Math.sin(a2) * outerR);
+    shape.lineTo(Math.cos(a3) * outerR, Math.sin(a3) * outerR);
+    shape.lineTo(Math.cos(a4) * rootR, Math.sin(a4) * rootR);
+  }
+  shape.closePath();
+
+  // Center arbor hole
+  if (boreRadius > 0) {
+    const boreHole = new THREE.Path();
+    boreHole.absarc(0, 0, boreRadius, 0, Math.PI * 2, true);
+    shape.holes.push(boreHole);
+  }
+
+  // Cut out sector windows between spokes
+  const innerRimR = rootR - rimWidth;
+  if (spokes > 0 && innerRimR > hubRadius + 0.025) {
+    const spokeAngle = (Math.PI * 2) / spokes;
+    const halfSpoke = Math.min(0.11, (spokeAngle * 0.22));
+    for (let s = 0; s < spokes; s++) {
+      const startA = s * spokeAngle + halfSpoke;
+      const endA = (s + 1) * spokeAngle - halfSpoke;
+      if (endA <= startA + 0.05) continue;
+
+      const cutout = new THREE.Path();
+      cutout.absarc(0, 0, innerRimR, startA, endA, false);
+      cutout.absarc(0, 0, hubRadius, endA, startA, true);
+      cutout.closePath();
+      shape.holes.push(cutout);
+    }
+  }
+
+  const extrudeSettings = {
+    depth: thickness,
+    bevelEnabled: true,
+    bevelThickness: 0.004,
+    bevelSize: 0.003,
+    bevelSegments: 2,
+    curveSegments: 24,
+  };
+  const geom = new THREE.ExtrudeGeometry(shape, extrudeSettings);
+  geom.translate(0, 0, -thickness / 2);
+  return geom;
+}
+
+function createEscapeWheelGeometry(radius = 0.24, teeth = 15, thickness = 0.022) {
+  const shape = new THREE.Shape();
+  const rootR = radius * 0.74;
+  const tipR = radius;
+  const step = (Math.PI * 2) / teeth;
+
+  for (let i = 0; i < teeth; i++) {
+    const a0 = i * step;
+    const aBase = a0 + step * 0.15;
+    // Angled club-tooth profile (Swiss lever escapement, matching Ref 03)
+    const aTipLead = a0 + step * 0.56;
+    const aTipTrail = a0 + step * 0.68;
+    const aBack = a0 + step * 0.42;
+
+    const x0 = Math.cos(a0) * rootR;
+    const y0 = Math.sin(a0) * rootR;
+    if (i === 0) shape.moveTo(x0, y0);
+    else shape.lineTo(x0, y0);
+
+    shape.lineTo(Math.cos(aBase) * rootR, Math.sin(aBase) * rootR);
+    shape.lineTo(Math.cos(aTipLead) * tipR, Math.sin(aTipLead) * tipR);
+    shape.lineTo(Math.cos(aTipTrail) * (tipR * 0.97), Math.sin(aTipTrail) * (tipR * 0.97));
+    shape.lineTo(Math.cos(aBack) * (rootR * 1.04), Math.sin(aBack) * (rootR * 1.04));
+  }
+  shape.closePath();
+
+  // Lightweight 4-spoke cutout
+  const spokes = 4;
+  const spokeStep = (Math.PI * 2) / spokes;
+  for (let s = 0; s < spokes; s++) {
+    const sa = s * spokeStep + 0.16;
+    const ea = (s + 1) * spokeStep - 0.16;
+    const hole = new THREE.Path();
+    hole.absarc(0, 0, rootR * 0.84, sa, ea, false);
+    hole.absarc(0, 0, 0.055, ea, sa, true);
+    hole.closePath();
+    shape.holes.push(hole);
+  }
+
+  const bore = new THREE.Path();
+  bore.absarc(0, 0, 0.022, 0, Math.PI * 2, true);
+  shape.holes.push(bore);
+
+  const geom = new THREE.ExtrudeGeometry(shape, {
+    depth: thickness,
+    bevelEnabled: true,
+    bevelThickness: 0.002,
+    bevelSize: 0.002,
+    bevelSegments: 1,
+  });
+  geom.translate(0, 0, -thickness / 2);
+  return geom;
+}
+
+function createSpiralSpringGeometry(turns = 6.5, innerR = 0.045, outerR = 0.25, height = 0.028, radialThick = 0.006) {
+  const segments = 260;
+  const points = [];
+  for (let i = 0; i <= segments; i++) {
+    const t = i / segments;
+    const angle = t * turns * Math.PI * 2;
+    const r = innerR + t * (outerR - innerR);
+    points.push(new THREE.Vector3(Math.cos(angle) * r, Math.sin(angle) * r, 0));
+  }
+  const curve = new THREE.CatmullRomCurve3(points);
+  // Rectangular ribbon cross-section via TubeGeometry scaled in Z
+  const tube = new THREE.TubeGeometry(curve, segments, radialThick * 0.5, 6, false);
+  tube.scale(1, 1, height / radialThick);
+  return tube;
+}
+
+// ----------------------------------------------------------------------------
+// 5. COMPONENT METADATA FOR SCENE 06 TECHNICAL ANNOTATIONS (EXACT COPY)
+// ----------------------------------------------------------------------------
+const MOVEMENT_ANNOTATIONS = [
+  {
+    id: 'mainspringBarrel',
+    title: 'MAINSPRING BARREL',
+    code: 'ASSY-01 · TORQUE RESERVOIR',
+    description: 'Contains the mainspring and stores the energy supplied by manual winding.',
+    side: 'left',
+    topPct: 16,
+  },
+  {
+    id: 'centerWheel',
+    title: 'CENTER WHEEL',
+    code: 'GEAR-02 · PRIMARY DRIVE',
+    description: 'Transfers energy through the gear train.',
+    side: 'right',
+    topPct: 24,
+  },
+  {
+    id: 'thirdWheel',
+    title: 'THIRD WHEEL',
+    code: 'GEAR-03 · INTERMEDIATE STAGE',
+    description: 'Transfers rotational motion between the gear stages.',
+    side: 'left',
+    topPct: 37,
+  },
+  {
+    id: 'fourthWheel',
+    title: 'FOURTH WHEEL',
+    code: 'GEAR-04 · 1/5S CHRONOGRAPH AXIS',
+    description: 'Drives the timing mechanism and supports the escapement train.',
+    side: 'right',
+    topPct: 45,
+  },
+  {
+    id: 'escapeWheel',
+    title: 'ESCAPE WHEEL',
+    code: 'ESC-05 · 15-TOOTH CLUB PROFILE',
+    description: 'Works with the escapement to regulate energy delivery.',
+    side: 'left',
+    topPct: 58,
+  },
+  {
+    id: 'palletFork',
+    title: 'LEVER / PALLET FORK',
+    code: 'ESC-06 · SYNTHETIC RUBY PALLETS',
+    description: 'Controls the interaction between the escape wheel and balance assembly.',
+    side: 'right',
+    topPct: 65,
+  },
+  {
+    id: 'balanceWheel',
+    title: 'BALANCE WHEEL',
+    code: 'OSC-07 · 18,000 A/H REGULATOR',
+    description: 'Oscillates to regulate the movement.',
+    side: 'left',
+    topPct: 78,
+  },
+  {
+    id: 'hairspring',
+    title: 'HAIRSPRING',
+    code: 'OSC-08 · NIVAROX ISOCHRONOUS COIL',
+    description: 'Provides the restoring force that allows the balance wheel to oscillate.',
+    side: 'right',
+    topPct: 84,
+  },
+];
+
+const SCENE_CHAPTERS = [
+  { id: 1, label: '01 · BLUEPRINT', progress: 0.04 },
+  { id: 2, label: '02 · APPROACH', progress: 0.19 },
+  { id: 3, label: '03 · GENESIS', progress: 0.33 },
+  { id: 4, label: '04 · ELEVATION', progress: 0.46 },
+  { id: 5, label: '05 · CALIBRE', progress: 0.60 },
+  { id: 6, label: '06 · ANATOMY', progress: 0.73 },
+  { id: 7, label: '07 · ASSEMBLY', progress: 0.85 },
+  { id: 8, label: '08 · PRESENTATION', progress: 0.96 },
+];
+
+// ----------------------------------------------------------------------------
+// 6. SCENE 01–03 ENGINEERING BLUEPRINT OVERLAY COMPONENT (EXACT REF 02)
+// ----------------------------------------------------------------------------
+const EngineeringBlueprintSheet = React.forwardRef(({ drawProgress, approachScale, sheetOpacity }, ref) => {
+  // Stroke dash offsets driven directly by scroll progress
+  const strokeDash = Math.max(0, 1 - drawProgress);
+
+  return (
+    <div
+      ref={ref}
+      style={{
+        opacity: sheetOpacity,
+        transform: `scale(${approachScale})`,
+        pointerEvents: 'none',
+      }}
+      className="fixed inset-0 z-20 flex items-center justify-center p-4 sm:p-8 will-change-transform"
+    >
+      <div className="relative w-full max-w-[820px] aspect-[4/3] sm:aspect-[16/11] drafting-paper-grain rounded-[3px] shadow-[0_35px_90px_rgba(0,0,0,0.85)] border border-[#c8bea8] overflow-hidden flex flex-col justify-between p-4 sm:p-7 text-[#25221e]">
+        {/* Architectural Double Border & Corner Registration Marks */}
+        <div className="absolute inset-2.5 sm:inset-3.5 border border-[#7d7362]/55 pointer-events-none" />
+        <div className="absolute inset-3.5 sm:inset-4.5 border border-[#7d7362]/25 pointer-events-none" />
+
+        {/* Top Engineering Header Strip */}
+        <div className="relative z-10 flex items-start justify-between border-b border-[#7d7362]/45 pb-2 text-[9px] sm:text-[11px] font-mono-tech tracking-[0.16em] uppercase text-[#4a4338]">
+          <div>
+            <span className="font-semibold text-[#1e1b18]">GLOUX.INC</span> // ATELIER HORLOGER GENÈVE
+          </div>
+          <div className="hidden sm:block">PROJECTION: ORTHOGRAPHIC FRONT + SECTION A-A</div>
+          <div>DWG NO. GX-1968-01</div>
+        </div>
+
+        {/* Central Technical Drawing SVG matching Reference Image 02 */}
+        <div className="relative flex-1 flex items-center justify-center my-1">
+          <svg
+            viewBox="0 0 800 520"
+            className="w-full h-full max-h-[380px] overflow-visible"
+            fill="none"
+          >
+            <defs>
+              <pattern id="draftGrid" width="20" height="20" patternUnits="userSpaceOnUse">
+                <path d="M 20 0 L 0 0 0 20" fill="none" stroke="#8a7f6d" strokeWidth="0.35" strokeOpacity="0.32" />
+              </pattern>
+              <pattern id="hatch45" width="6" height="6" patternTransform="rotate(45 0 0)" patternUnits="userSpaceOnUse">
+                <line x1="0" y1="0" x2="0" y2="6" stroke="#3c362e" strokeWidth="0.7" strokeOpacity="0.45" />
+              </pattern>
+            </defs>
+
+            {/* Subtle millimeter drafting grid */}
+            <rect x="30" y="10" width="740" height="495" fill="url(#draftGrid)" />
+
+            {/* Construction Centerlines */}
+            <g stroke="#6b6152" strokeWidth="0.8" strokeDasharray="8 4 2 4" opacity="0.7">
+              <line x1="400" y1="15" x2="400" y2="505" />
+              <line x1="170" y1="288" x2="630" y2="288" />
+              {/* 10:30 Pusher Construction Axis (-42 deg from vertical) */}
+              <line x1="400" y1="288" x2="235" y2="105" />
+            </g>
+
+            {/* Construction Geometry Tangent Circles */}
+            <g stroke="#857a68" strokeWidth="0.6" strokeDasharray="3 3" opacity="0.55">
+              <circle cx="400" cy="288" r="196" />
+              <circle cx="400" cy="112" r="68" />
+              <circle cx="400" cy="232" r="46" />
+            </g>
+
+            {/* MAIN STOPWATCH TECHNICAL ILLUSTRATION (Centered at 400, 288, Case R = 165) */}
+            <g stroke="#24201c" strokeLinecap="round" strokeLinejoin="round">
+              {/* 12 o'clock Suspension Bow Ring */}
+              <path
+                d="M 356 124 C 336 96, 352 44, 400 44 C 448 44, 464 96, 444 124"
+                strokeWidth="2.4"
+                pathLength="1"
+                strokeDasharray="1"
+                strokeDashoffset={strokeDash * 0.45}
+              />
+              <path
+                d="M 366 122 C 350 98, 362 56, 400 56 C 438 56, 450 98, 434 122"
+                strokeWidth="1.6"
+                pathLength="1"
+                strokeDasharray="1"
+                strokeDashoffset={strokeDash * 0.45}
+              />
+
+              {/* 12 o'clock Knurled Crown & Stem */}
+              <rect x="387" y="106" width="26" height="19" strokeWidth="1.8" fill="#efe8d8" />
+              <rect x="378" y="76" width="44" height="30" rx="2" strokeWidth="2.2" fill="#f3ede0" />
+              {/* Crown Knurling Lines */}
+              {[-16, -11, -6, -1, 4, 9, 14, 18].map((dx, idx) => (
+                <line key={idx} x1={400 + dx} y1="77" x2={400 + dx} y2="105" strokeWidth="1.1" />
+              ))}
+
+              {/* 10:30 Side Reset Pusher (Angled -42 deg around 400, 288) */}
+              <g transform="translate(400, 288) rotate(-42)">
+                <rect x="-11" y="-179" width="22" height="14" strokeWidth="1.8" fill="#efe8d8" />
+                <rect x="-15" y="-199" width="30" height="20" rx="2" strokeWidth="2.1" fill="#f3ede0" />
+                <line x1="-15" y1="-194" x2="15" y2="-194" strokeWidth="1" />
+              </g>
+
+              {/* Outer Silver Bezel & Case Silhouette */}
+              <circle
+                cx="400"
+                cy="288"
+                r="165"
+                strokeWidth="2.6"
+                fill="#f6f1e6"
+                pathLength="1"
+                strokeDasharray="1"
+                strokeDashoffset={strokeDash * 0.3}
+              />
+              <circle cx="400" cy="288" r="153" strokeWidth="1.6" />
+              <circle cx="400" cy="288" r="147" strokeWidth="1.1" />
+
+              {/* Outer 60-Second & 1/5th-Second Tick Marks */}
+              {Array.from({ length: 60 }).map((_, i) => {
+                const a = (i / 60) * Math.PI * 2 - Math.PI / 2;
+                const isMajor = i % 5 === 0;
+                const r1 = 147;
+                const r2 = isMajor ? 133 : 139;
+                return (
+                  <line
+                    key={i}
+                    x1={400 + Math.cos(a) * r1}
+                    y1={288 + Math.sin(a) * r1}
+                    x2={400 + Math.cos(a) * r2}
+                    y2={288 + Math.sin(a) * r2}
+                    stroke={i === 0 ? '#b8292f' : '#24201c'}
+                    strokeWidth={isMajor ? '2.1' : '0.95'}
+                  />
+                );
+              })}
+
+              {/* Dial Arabic Numerals (Red 60 at top, 5..55 around dial) */}
+              {[60, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55].map((num, idx) => {
+                const a = (idx / 12) * Math.PI * 2 - Math.PI / 2;
+                const nr = 114;
+                return (
+                  <text
+                    key={num}
+                    x={400 + Math.cos(a) * nr}
+                    y={288 + Math.sin(a) * nr + 5}
+                    textAnchor="middle"
+                    fill={num === 60 ? '#b8292f' : '#221f1c'}
+                    stroke="none"
+                    fontSize={num === 60 ? '18' : '16'}
+                    fontFamily="'Space Grotesk', sans-serif"
+                    fontWeight="700"
+                  >
+                    {num}
+                  </text>
+                );
+              })}
+
+              {/* Upper 30-Minute Subdial */}
+              <circle cx="400" cy="232" r="39" strokeWidth="1.3" />
+              {Array.from({ length: 10 }).map((_, i) => {
+                const a = (i / 10) * Math.PI * 2 - Math.PI / 2;
+                return (
+                  <line
+                    key={i}
+                    x1={400 + Math.cos(a) * 39}
+                    y1={232 + Math.sin(a) * 39}
+                    x2={400 + Math.cos(a) * 33}
+                    y2={232 + Math.sin(a) * 33}
+                    stroke={i === 0 ? '#b8292f' : '#24201c'}
+                    strokeWidth="1.2"
+                  />
+                );
+              })}
+              {/* Subdial Hand pointing at 30 */}
+              <line x1="400" y1="236" x2="400" y2="201" strokeWidth="2.2" />
+              <circle cx="400" cy="232" r="3.5" fill="#24201c" />
+
+              {/* GLOUX Vintage Cartouche on Blueprint */}
+              <polygon
+                points="366,322 434,322 434,335 400,344 366,335"
+                strokeWidth="1.3"
+                fill="none"
+              />
+              <text
+                x="400"
+                y="334"
+                textAnchor="middle"
+                fill="#221f1c"
+                stroke="none"
+                fontSize="11"
+                fontFamily="'Space Grotesk', sans-serif"
+                fontWeight="700"
+                letterSpacing="2"
+              >
+                GLOUX
+              </text>
+              <text
+                x="400"
+                y="357"
+                textAnchor="middle"
+                fill="#3b352e"
+                stroke="none"
+                fontSize="11"
+                fontFamily="'Cormorant Garamond', serif"
+                fontStyle="italic"
+              >
+                Chronographe
+              </text>
+
+              {/* Central Chronograph Sweep Hand (angled at ~18s like Ref 02) */}
+              <g transform="translate(400, 288) rotate(106)">
+                <line x1="0" y1="28" x2="0" y2="-136" strokeWidth="2.2" />
+                <circle cx="0" cy="0" r="6" fill="#24201c" />
+              </g>
+
+              {/* Hand-sketched pencil cross-hatching shading along right bevel */}
+              <path
+                d="M 538 205 A 165 165 0 0 1 515 405"
+                stroke="#3b352e"
+                strokeWidth="11"
+                strokeDasharray="2 4"
+                opacity={0.45 * (1 - strokeDash * 0.7)}
+              />
+            </g>
+
+            {/* TECHNICAL DIMENSION LINES & CALLOUT ANNOTATIONS (Animate in on scroll) */}
+            <g
+              stroke="#4d4539"
+              strokeWidth="0.95"
+              fill="#3c352c"
+              fontFamily="'JetBrains Mono', monospace"
+              fontSize="10"
+              opacity={Math.min(1, 0.35 + drawProgress * 0.85)}
+            >
+              {/* Overall Height Dimension (Left) */}
+              <line x1="175" y1="44" x2="385" y2="44" strokeDasharray="3 3" />
+              <line x1="175" y1="453" x2="385" y2="453" strokeDasharray="3 3" />
+              <line x1="185" y1="44" x2="185" y2="453" />
+              <polygon points="185,44 182,52 188,52" />
+              <polygon points="185,453 182,445 188,445" />
+              <text x="174" y="254" transform="rotate(-90 174 254)" textAnchor="middle" stroke="none">
+                H 68.40 MM (OVER BOW)
+              </text>
+
+              {/* Case Diameter Dimension (Bottom) */}
+              <line x1="235" y1="305" x2="235" y2="482" strokeDasharray="3 3" />
+              <line x1="565" y1="305" x2="565" y2="482" strokeDasharray="3 3" />
+              <line x1="235" y1="474" x2="565" y2="474" />
+              <polygon points="235,474 243,471 243,477" />
+              <polygon points="565,474 557,471 557,477" />
+              <text x="400" y="491" textAnchor="middle" stroke="none">
+                Ø 52.40 MM · 316L POLISHED CASE
+              </text>
+
+              {/* Technical Callout Pointers (Right Side) */}
+              <polyline points="424,88 615,88 632,88" fill="none" />
+              <circle cx="424" cy="88" r="2.5" />
+              <text x="638" y="85" stroke="none">CROWN WIND / START-STOP</text>
+              <text x="638" y="98" stroke="none" fontSize="8.5" opacity="0.75">KNURLED Ø 7.8 MM</text>
+
+              <polyline points="274,149 125,149 105,149" fill="none" />
+              <circle cx="274" cy="149" r="2.5" />
+              <text x="98" y="146" textAnchor="end" stroke="none">FLYBACK RESET PUSHER</text>
+              <text x="98" y="159" textAnchor="end" stroke="none" fontSize="8.5" opacity="0.75">AXIS 318° · STROKE 1.4 MM</text>
+
+              <polyline points="546,215 615,182 632,182" fill="none" />
+              <circle cx="546" cy="215" r="2.5" />
+              <text x="638" y="179" stroke="none">STEPPED BEZEL PROFILE</text>
+              <text x="638" y="192" stroke="none" fontSize="8.5" opacity="0.75">DOMED MINERAL CRYSTAL</text>
+
+              <polyline points="434,330 615,355 632,355" fill="none" />
+              <circle cx="434" cy="330" r="2.5" />
+              <text x="638" y="352" stroke="none">ENAMEL DIAL · 1/5 SEC</text>
+              <text x="638" y="365" stroke="none" fontSize="8.5" opacity="0.75">CALIBRE GX-01 · 18,000 A/H</text>
+            </g>
+          </svg>
+        </div>
+
+        {/* Bottom Architectural Title Block */}
+        <div className="relative z-10 grid grid-cols-3 sm:grid-cols-4 border-t border-[#7d7362]/45 pt-2 text-[9px] sm:text-[10px] font-mono-tech text-[#4a4338]">
+          <div>
+            <span className="opacity-65 block">CALIBRE</span>
+            <span className="font-semibold text-[#1e1b18]">GX-01 MANUAL</span>
+          </div>
+          <div>
+            <span className="opacity-65 block">SCALE</span>
+            <span className="font-semibold text-[#1e1b18]">2 : 1 (MM)</span>
+          </div>
+          <div className="hidden sm:block">
+            <span className="opacity-65 block">MATERIAL</span>
+            <span className="font-semibold text-[#1e1b18]">AG-925 / 316L</span>
+          </div>
+          <div className="text-right">
+            <span className="opacity-65 block">STATUS</span>
+            <span className="font-semibold text-[#b8292f]">APPROVED FOR MILLING</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+});
+
+// ----------------------------------------------------------------------------
+// 7. MAIN APPLICATION COMPONENT
+// ----------------------------------------------------------------------------
+export default function App() {
+  useEffect(() => {
+    injectFontsAndStyles();
+  }, []);
+
+  // Refs for DOM & Three.js
+  const scrollContainerRef = useRef(null);
+  const canvasMountRef = useRef(null);
+  const stateRef = useRef({
+    progress: 0,
+    targetProgress: 0,
+    mouseX: 0.5,
+    mouseY: 0.5,
+    targetMouseX: 0.5,
+    targetMouseY: 0.5,
+    chronoRunning: true,
+    chronoElapsed: 18.2, // Starts near 18.2s like Reference Image 02
+    crownPress: 0,
+    crownPressTarget: 0,
+    pusherPress: 0,
+    pusherPressTarget: 0,
+    highlightedPart: null,
+  });
+
+  // React UI state synchronized cleanly for overlays & HUD
+  const [isLoaded, setIsLoaded] = useState(false);
+  const [scrollProgress, setScrollProgress] = useState(0);
+  const [activeScene, setActiveScene] = useState(1);
+  const [chronoRunning, setChronoRunning] = useState(true);
+  const [chronoDisplay, setChronoDisplay] = useState('00:18.2');
+  const [highlightedPart, setHighlightedPart] = useState(null);
+  const [calloutCoords, setCalloutCoords] = useState({});
+  const [inquiryOpen, setInquiryOpen] = useState(false);
+  const [inquirySent, setInquirySent] = useState(false);
+
+  // Sync React highlight state to Three.js render loop ref
+  useEffect(() => {
+    stateRef.current.highlightedPart = highlightedPart;
+  }, [highlightedPart]);
+
+  // Interactive Chronograph Controls (Physical Crown & 10:30 Pusher actuation)
+  const handleStartStop = useCallback(() => {
+    stateRef.current.chronoRunning = !stateRef.current.chronoRunning;
+    setChronoRunning(stateRef.current.chronoRunning);
+    // Trigger physical crown depression animation
+    stateRef.current.crownPressTarget = 1;
+    setTimeout(() => {
+      stateRef.current.crownPressTarget = 0;
+    }, 150);
+  }, []);
+
+  const handleReset = useCallback(() => {
+    stateRef.current.chronoRunning = false;
+    stateRef.current.chronoElapsed = 0;
+    setChronoRunning(false);
+    setChronoDisplay('00:00.0');
+    // Trigger physical 10:30 side pusher depression animation
+    stateRef.current.pusherPressTarget = 1;
+    setTimeout(() => {
+      stateRef.current.pusherPressTarget = 0;
+    }, 160);
+  }, []);
+
+  // Smooth jump to any of the 8 scenes
+  const scrollToProgress = useCallback((targetProg) => {
+    if (!scrollContainerRef.current) return;
+    const rect = scrollContainerRef.current.getBoundingClientRect();
+    const scrollTop = window.scrollY + rect.top;
+    const maxScroll = scrollContainerRef.current.offsetHeight - window.innerHeight;
+    window.scrollTo({
+      top: scrollTop + maxScroll * targetProg,
+      behavior: 'smooth',
+    });
+  }, []);
+
+  // --------------------------------------------------------------------------
+  // 8. MASTER THREE.JS + WEBGL SHADER + GSAP SCROLLTRIGGER ENGINE
+  // --------------------------------------------------------------------------
+  useEffect(() => {
+    const mount = canvasMountRef.current;
+    if (!mount) return;
+
+    let width = window.innerWidth;
+    let height = window.innerHeight;
+
+    // Renderer setup with physical tone mapping & crisp shadows
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      powerPreference: 'high-performance',
+      alpha: false,
+    });
+    renderer.setSize(width, height);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.18;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    mount.appendChild(renderer.domElement);
+
+    // ------------------------------------------------------------------------
+    // A. FULL-SCREEN BACKGROUND IRIDESCENT FLUID SHADER PASS
+    // ------------------------------------------------------------------------
+    const bgScene = new THREE.Scene();
+    const bgCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    const bgUniforms = {
+      uTime: { value: 0 },
+      uProgress: { value: 0 },
+      uWaveFreq: { value: 1.0 },
+      uColorShift: { value: 0.15 },
+      uIntensity: { value: 0.72 },
+      uResolution: { value: new THREE.Vector2(width, height) },
+      uMouse: { value: new THREE.Vector2(0.5, 0.5) },
+    };
+    const bgMaterial = new THREE.ShaderMaterial({
+      vertexShader: LIQUID_VERTEX_SHADER,
+      fragmentShader: LIQUID_FRAGMENT_SHADER,
+      uniforms: bgUniforms,
+      depthWrite: false,
+      depthTest: false,
+    });
+    const bgQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), bgMaterial);
+    bgScene.add(bgQuad);
+
+    // ------------------------------------------------------------------------
+    // B. MAIN 3D HOROLOGY SCENE & STUDIO LIGHTING
+    // ------------------------------------------------------------------------
+    const scene = new THREE.Scene();
+    const envTexture = createStudioEnvironment(renderer);
+    scene.environment = envTexture;
+
+    const camera = new THREE.PerspectiveCamera(34, width / height, 0.1, 100);
+    camera.position.set(0, 0, 7.6);
+
+    // Studio Lighting Rig
+    const ambientLight = new THREE.AmbientLight(0xdbe4ff, 0.45);
+    scene.add(ambientLight);
+
+    const keyLight = new THREE.DirectionalLight(0xffffff, 2.3);
+    keyLight.position.set(4.5, 6.5, 7.5);
+    keyLight.castShadow = true;
+    keyLight.shadow.mapSize.set(1024, 1024);
+    scene.add(keyLight);
+
+    const rimCoolLight = new THREE.DirectionalLight(0x7ee8fa, 1.55);
+    rimCoolLight.position.set(-6.0, 2.5, -4.5);
+    scene.add(rimCoolLight);
+
+    const rimWarmLight = new THREE.DirectionalLight(0xffb876, 1.25);
+    rimWarmLight.position.set(5.5, -4.0, -3.5);
+    scene.add(rimWarmLight);
+
+    const movementFillLight = new THREE.PointLight(0xfff1d6, 1.4, 8);
+    movementFillLight.position.set(0, 0.4, 2.8);
+    scene.add(movementFillLight);
+
+    // ------------------------------------------------------------------------
+    // C. SHARED PBR MATERIALS (SILVER, BRASS, GENEVA STRIPES, RUBY, SAPPHIRE)
+    // ------------------------------------------------------------------------
+    const dialTexture = createStopwatchDialTexture();
+    const genevaTexture = createGenevaStripesTexture();
+
+    const polishedSilverMat = new THREE.MeshPhysicalMaterial({
+      color: new THREE.Color('#eef1f6'),
+      metalness: 0.96,
+      roughness: 0.14,
+      clearcoat: 0.35,
+      clearcoatRoughness: 0.12,
+      envMapIntensity: 1.45,
+    });
+
+    const brushedSilverMat = new THREE.MeshPhysicalMaterial({
+      color: new THREE.Color('#d8dde6'),
+      metalness: 0.92,
+      roughness: 0.28,
+      envMapIntensity: 1.2,
+    });
+
+    const rhodiumBridgeMat = new THREE.MeshPhysicalMaterial({
+      color: new THREE.Color('#dfe3ea'),
+      map: genevaTexture,
+      roughnessMap: genevaTexture,
+      metalness: 0.9,
+      roughness: 0.26,
+      envMapIntensity: 1.25,
+    });
+
+    const horologicalBrassMat = new THREE.MeshPhysicalMaterial({
+      color: new THREE.Color('#e3be68'),
+      metalness: 0.92,
+      roughness: 0.21,
+      clearcoat: 0.2,
+      envMapIntensity: 1.35,
+    });
+
+    const temperedSteelMat = new THREE.MeshPhysicalMaterial({
+      color: new THREE.Color('#c6cdd8'),
+      metalness: 0.95,
+      roughness: 0.18,
+      envMapIntensity: 1.35,
+    });
+
+    const bluedSteelMat = new THREE.MeshPhysicalMaterial({
+      color: new THREE.Color('#1d448a'),
+      metalness: 0.88,
+      roughness: 0.2,
+      clearcoat: 0.4,
+      envMapIntensity: 1.4,
+    });
+
+    const rubyJewelMat = new THREE.MeshPhysicalMaterial({
+      color: new THREE.Color('#d81b56'),
+      emissive: new THREE.Color('#4a051b'),
+      emissiveIntensity: 0.45,
+      metalness: 0.1,
+      roughness: 0.08,
+      transmission: 0.65,
+      ior: 1.77,
+    });
+
+    const dialMat = new THREE.MeshStandardMaterial({
+      map: dialTexture,
+      roughness: 0.36,
+      metalness: 0.04,
+    });
+
+    const crystalMat = new THREE.MeshPhysicalMaterial({
+      color: new THREE.Color('#ffffff'),
+      metalness: 0.0,
+      roughness: 0.04,
+      transmission: 0.92,
+      transparent: true,
+      opacity: 0.34,
+      ior: 1.52,
+      reflectivity: 0.95,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.03,
+      depthWrite: false,
+    });
+
+    // Horizontal Clipping Plane for Scene 03 "Blueprint to Physical Object" Wipe
+    const materializationClipPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 3.0);
+    const clippableMaterials = [
+      polishedSilverMat,
+      brushedSilverMat,
+      rhodiumBridgeMat,
+      horologicalBrassMat,
+      temperedSteelMat,
+      bluedSteelMat,
+      rubyJewelMat,
+      dialMat,
+      crystalMat,
+    ];
+    clippableMaterials.forEach((m) => {
+      m.clippingPlanes = [materializationClipPlane];
+      m.clipShadows = true;
+    });
+    renderer.localClippingEnabled = true;
+
+    // ------------------------------------------------------------------------
+    // D. MASTER STOPWATCH 3D ASSEMBLY (15 PRECISION EXPLODABLE LAYERS)
+    // ------------------------------------------------------------------------
+    const masterRoot = new THREE.Group();
+    scene.add(masterRoot);
+
+    const watchGroup = new THREE.Group();
+    masterRoot.add(watchGroup);
+
+    // Table surface & soft contact shadow for Scene 04 ("Stopwatch Rises")
+    const tableGroup = new THREE.Group();
+    const shadowCanvas = document.createElement('canvas');
+    shadowCanvas.width = 512;
+    shadowCanvas.height = 512;
+    const sctx = shadowCanvas.getContext('2d');
+    const sgrad = sctx.createRadialGradient(256, 256, 20, 256, 256, 240);
+    sgrad.addColorStop(0, 'rgba(0,0,0,0.88)');
+    sgrad.addColorStop(0.55, 'rgba(0,0,0,0.42)');
+    sgrad.addColorStop(1, 'rgba(0,0,0,0)');
+    sctx.fillStyle = sgrad;
+    sctx.fillRect(0, 0, 512, 512);
+    const shadowTex = new THREE.CanvasTexture(shadowCanvas);
+
+    const contactShadowMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(4.4, 4.4),
+      new THREE.MeshBasicMaterial({
+        map: shadowTex,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      })
+    );
+    contactShadowMesh.rotation.x = -Math.PI / 2;
+    contactShadowMesh.position.set(0, -1.68, 0);
+    tableGroup.add(contactShadowMesh);
+    masterRoot.add(tableGroup);
+
+    // Dimensions matching Reference Image 02 proportions
+    const CASE_RADIUS = 1.48;
+    const CASE_DEPTH = 0.44;
+
+    // Store layers with their assembled Z and exploded Z offsets
+    const layers = {};
+    const registerLayer = (name, group, assembledZ, explodedZ, highlightMeshes = []) => {
+      group.position.z = assembledZ;
+      watchGroup.add(group);
+      layers[name] = {
+        group,
+        assembledZ,
+        explodedZ,
+        highlightMeshes,
+        originalEmissives: highlightMeshes.map((m) =>
+          m.material && m.material.emissive ? m.material.emissive.clone() : new THREE.Color(0, 0, 0)
+        ),
+      };
+      return group;
+    };
+
+    // --- LAYER 1: DOMED PROTECTIVE CRYSTAL (Frontmost, z = +0.27) ---
+    const crystalGroup = new THREE.Group();
+    const crystalSphere = new THREE.SphereGeometry(CASE_RADIUS * 1.62, 64, 32, 0, Math.PI * 2, 0, 0.62);
+    const crystalMesh = new THREE.Mesh(crystalSphere, crystalMat);
+    crystalMesh.rotation.x = Math.PI / 2;
+    crystalMesh.position.z = -CASE_RADIUS * 1.32;
+    crystalGroup.add(crystalMesh);
+    registerLayer('crystal', crystalGroup, 0.25, 2.35);
+
+    // --- LAYER 2: OUTER POLISHED SILVER BEZEL (z = +0.21) ---
+    const bezelGroup = new THREE.Group();
+    const bezelTorus = new THREE.Mesh(
+      new THREE.TorusGeometry(CASE_RADIUS * 0.965, 0.085, 32, 96),
+      polishedSilverMat
+    );
+    bezelGroup.add(bezelTorus);
+    const innerRehaut = new THREE.Mesh(
+      new THREE.CylinderGeometry(CASE_RADIUS * 0.915, CASE_RADIUS * 0.90, 0.07, 72, 1, true),
+      brushedSilverMat
+    );
+    innerRehaut.rotation.x = Math.PI / 2;
+    innerRehaut.position.z = -0.02;
+    bezelGroup.add(innerRehaut);
+    registerLayer('bezel', bezelGroup, 0.21, 1.92);
+
+    // --- LAYER 3: CHRONOGRAPH SWEEP & SUBDIAL HANDS (z = +0.175) ---
+    const handsGroup = new THREE.Group();
+
+    // Central Sweep Seconds Hand pivot
+    const sweepHandPivot = new THREE.Group();
+    const sweepNeedle = new THREE.Mesh(
+      new THREE.BoxGeometry(0.018, 1.38, 0.008),
+      bluedSteelMat
+    );
+    sweepNeedle.position.y = 0.44; // Long pointer + counterweight tail
+    sweepHandPivot.add(sweepNeedle);
+
+    const sweepCap = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.055, 0.055, 0.025, 24),
+      bluedSteelMat
+    );
+    sweepCap.rotation.x = Math.PI / 2;
+    sweepHandPivot.add(sweepCap);
+    handsGroup.add(sweepHandPivot);
+
+    // Upper 30-Minute Subdial Hand pivot (positioned at y = +0.345 * 0.90 * CASE_RADIUS)
+    const subdialPivot = new THREE.Group();
+    subdialPivot.position.set(0, CASE_RADIUS * 0.90 * 0.345, 0.006);
+    const subNeedle = new THREE.Mesh(
+      new THREE.BoxGeometry(0.015, 0.31, 0.007),
+      bluedSteelMat
+    );
+    subNeedle.position.y = 0.11;
+    subdialPivot.add(subNeedle);
+    const subCap = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.032, 0.032, 0.02, 20),
+      bluedSteelMat
+    );
+    subCap.rotation.x = Math.PI / 2;
+    subdialPivot.add(subCap);
+    handsGroup.add(subdialPivot);
+
+    registerLayer('hands', handsGroup, 0.175, 1.54);
+
+    // --- LAYER 4: GLOUX PORCELAIN DIAL PLATE (z = +0.145) ---
+    const dialGroup = new THREE.Group();
+    const dialDisc = new THREE.Mesh(
+      new THREE.CylinderGeometry(CASE_RADIUS * 0.905, CASE_RADIUS * 0.905, 0.022, 80),
+      dialMat
+    );
+    dialDisc.rotation.x = Math.PI / 2;
+    dialDisc.rotation.y = Math.PI / 2; // Align 60 at 12 o'clock top
+    dialGroup.add(dialDisc);
+    registerLayer('dial', dialGroup, 0.145, 1.16);
+
+    // --- LAYER 5: UPPER MOVEMENT BRIDGE & RUBY JEWELS (z = +0.095) ---
+    const bridgeGroup = new THREE.Group();
+    const bridgeShape = new THREE.Shape();
+    bridgeShape.moveTo(-0.55, 0.85);
+    bridgeShape.quadraticCurveTo(0.0, 1.05, 0.55, 0.85);
+    bridgeShape.quadraticCurveTo(0.75, 0.25, 0.42, -0.35);
+    bridgeShape.quadraticCurveTo(0.25, -0.85, -0.32, -0.82);
+    bridgeShape.quadraticCurveTo(-0.68, -0.35, -0.55, 0.85);
+
+    const bridgeGeom = new THREE.ExtrudeGeometry(bridgeShape, {
+      depth: 0.034,
+      bevelEnabled: true,
+      bevelThickness: 0.006,
+      bevelSize: 0.006,
+      bevelSegments: 2,
+    });
+    const bridgeMesh = new THREE.Mesh(bridgeGeom, rhodiumBridgeMat);
+    bridgeGroup.add(bridgeMesh);
+
+    // Synthetic Ruby Jewel Bearings set in gold chatons
+    const jewelPositions = [
+      [0, 0.52],
+      [0, 0.04],
+      [-0.18, -0.26],
+      [0.14, -0.48],
+      [0, -0.82],
+    ];
+    jewelPositions.forEach(([jx, jy]) => {
+      const chaton = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.048, 0.052, 0.015, 24),
+        horologicalBrassMat
+      );
+      chaton.rotation.x = Math.PI / 2;
+      chaton.position.set(jx, jy, 0.032);
+      bridgeGroup.add(chaton);
+
+      const ruby = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.032, 0.032, 0.018, 20),
+        rubyJewelMat
+      );
+      ruby.rotation.x = Math.PI / 2;
+      ruby.position.set(jx, jy, 0.034);
+      bridgeGroup.add(ruby);
+    });
+    registerLayer('bridge', bridgeGroup, 0.09, 0.78);
+
+    // ------------------------------------------------------------------------
+    // E. INTERNAL CALIBRE GX-01 GEAR TRAIN (MATCHING REFERENCE IMAGE 03)
+    // Arranged vertically along true mechanical centers from top barrel to balance
+    // ------------------------------------------------------------------------
+
+    // --- LAYER 6: BALANCE WHEEL (Bottom oscillating wheel, y = -0.82) ---
+    const balanceGroup = new THREE.Group();
+    balanceGroup.position.set(0, -0.82, 0.045);
+    const balanceRim = new THREE.Mesh(
+      new THREE.TorusGeometry(0.32, 0.022, 16, 64),
+      horologicalBrassMat
+    );
+    balanceGroup.add(balanceRim);
+    // 3 aerodynamic balance spokes
+    for (let s = 0; s < 3; s++) {
+      const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.62, 0.016), horologicalBrassMat);
+      spoke.rotation.z = (s * Math.PI) / 3;
+      balanceGroup.add(spoke);
+    }
+    // 12 micro timing screws around balance rim
+    for (let t = 0; t < 12; t++) {
+      const a = (t / 12) * Math.PI * 2;
+      const screw = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.032, 10), horologicalBrassMat);
+      screw.position.set(Math.cos(a) * 0.345, Math.sin(a) * 0.345, 0);
+      screw.rotation.z = a + Math.PI / 2;
+      balanceGroup.add(screw);
+    }
+    const balanceStaff = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.09, 16), temperedSteelMat);
+    balanceStaff.rotation.x = Math.PI / 2;
+    balanceGroup.add(balanceStaff);
+    registerLayer('balanceWheel', balanceGroup, 0.045, 0.44, [balanceRim]);
+
+    // --- LAYER 7: HAIRSPRING (Concentric blued spiral at y = -0.82) ---
+    const hairspringGroup = new THREE.Group();
+    hairspringGroup.position.set(0, -0.82, 0.025);
+    const hairspringMesh = new THREE.Mesh(
+      createSpiralSpringGeometry(6.2, 0.035, 0.195, 0.018, 0.005),
+      bluedSteelMat
+    );
+    hairspringGroup.add(hairspringMesh);
+    registerLayer('hairspring', hairspringGroup, 0.025, 0.22, [hairspringMesh]);
+
+    // --- LAYER 8: LEVER / PALLET FORK (y = -0.60, bridging escape & balance) ---
+    const palletGroup = new THREE.Group();
+    palletGroup.position.set(0, -0.60, 0.01);
+    const palletArm = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.24, 0.016), temperedSteelMat);
+    palletArm.position.y = -0.05;
+    palletGroup.add(palletArm);
+    const palletYoke = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.022, 0.016), temperedSteelMat);
+    palletYoke.position.y = 0.06;
+    palletGroup.add(palletYoke);
+    // Two synthetic ruby pallet stones
+    [-0.095, 0.095].forEach((px, idx) => {
+      const stone = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.048, 0.02), rubyJewelMat);
+      stone.position.set(px, 0.08, 0);
+      stone.rotation.z = idx === 0 ? 0.28 : -0.28;
+      palletGroup.add(stone);
+    });
+    registerLayer('palletFork', palletGroup, 0.01, -0.02, [palletArm, palletYoke]);
+
+    // --- LAYER 9: ESCAPE WHEEL (y = -0.44, club-tooth steel wheel) ---
+    const escapeGroup = new THREE.Group();
+    escapeGroup.position.set(0.06, -0.44, -0.005);
+    const escapeMesh = new THREE.Mesh(createEscapeWheelGeometry(0.21, 15, 0.018), temperedSteelMat);
+    escapeGroup.add(escapeMesh);
+    registerLayer('escapeWheel', escapeGroup, -0.005, -0.26, [escapeMesh]);
+
+    // --- LAYER 10: FOURTH WHEEL (y = -0.21, drives 1/5s timing axis) ---
+    const fourthGroup = new THREE.Group();
+    fourthGroup.position.set(-0.08, -0.21, -0.02);
+    const fourthMesh = new THREE.Mesh(
+      createSpokedGearGeometry({ pitchRadius: 0.25, teeth: 48, spokes: 5, thickness: 0.022 }),
+      horologicalBrassMat
+    );
+    fourthGroup.add(fourthMesh);
+    registerLayer('fourthWheel', fourthGroup, -0.02, -0.52, [fourthMesh]);
+
+    // --- LAYER 11: THIRD WHEEL (y = +0.03, intermediate gear stage) ---
+    const thirdGroup = new THREE.Group();
+    thirdGroup.position.set(0.08, 0.03, -0.035);
+    const thirdMesh = new THREE.Mesh(
+      createSpokedGearGeometry({ pitchRadius: 0.26, teeth: 52, spokes: 5, thickness: 0.024 }),
+      horologicalBrassMat
+    );
+    thirdGroup.add(thirdMesh);
+    registerLayer('thirdWheel', thirdGroup, -0.035, -0.78, [thirdMesh]);
+
+    // --- LAYER 12: CENTER WHEEL (y = +0.29, transfers barrel energy) ---
+    const centerWheelGroup = new THREE.Group();
+    centerWheelGroup.position.set(-0.04, 0.29, -0.05);
+    const centerWheelMesh = new THREE.Mesh(
+      createSpokedGearGeometry({ pitchRadius: 0.29, teeth: 56, spokes: 5, thickness: 0.026 }),
+      horologicalBrassMat
+    );
+    centerWheelGroup.add(centerWheelMesh);
+    registerLayer('centerWheel', centerWheelGroup, -0.05, -1.04, [centerWheelMesh]);
+
+    // --- LAYER 13: COILED BLUED-STEEL MAINSPRING (y = +0.66) ---
+    const mainspringGroup = new THREE.Group();
+    mainspringGroup.position.set(0, 0.66, -0.068);
+    const mainspringCoil = new THREE.Mesh(
+      createSpiralSpringGeometry(7.5, 0.07, 0.35, 0.048, 0.011),
+      bluedSteelMat
+    );
+    mainspringGroup.add(mainspringCoil);
+    registerLayer('mainspring', mainspringGroup, -0.068, -1.32, [mainspringCoil]);
+
+    // --- LAYER 14: MAINSPRING BARREL (Large toothed brass drum at top y = +0.66) ---
+    const barrelGroup = new THREE.Group();
+    barrelGroup.position.set(0, 0.66, -0.088);
+    const barrelGear = new THREE.Mesh(
+      createSpokedGearGeometry({
+        pitchRadius: 0.43,
+        teeth: 76,
+        spokes: 0, // Solid drum wall with arbor bore
+        thickness: 0.068,
+        boreRadius: 0.055,
+      }),
+      horologicalBrassMat
+    );
+    barrelGroup.add(barrelGear);
+    const barrelArbor = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.052, 0.052, 0.11, 24),
+      temperedSteelMat
+    );
+    barrelArbor.rotation.x = Math.PI / 2;
+    barrelGroup.add(barrelArbor);
+    registerLayer('mainspringBarrel', barrelGroup, -0.088, -1.62, [barrelGear]);
+
+    // --- LAYER 15: MAINPLATE, CROWN & BOW, 10:30 PUSHER & CASEBACK (Rearmost) ---
+    const chassisGroup = new THREE.Group();
+
+    // Geneva-striped circular brass/rhodium mainplate
+    const mainplate = new THREE.Mesh(
+      new THREE.CylinderGeometry(CASE_RADIUS * 0.89, CASE_RADIUS * 0.89, 0.045, 72),
+      rhodiumBridgeMat
+    );
+    mainplate.rotation.x = Math.PI / 2;
+    mainplate.position.z = 0.05;
+    chassisGroup.add(mainplate);
+
+    // Mid-case cylindrical band
+    const caseBand = new THREE.Mesh(
+      new THREE.CylinderGeometry(CASE_RADIUS, CASE_RADIUS, CASE_DEPTH * 0.72, 80, 1, true),
+      polishedSilverMat
+    );
+    caseBand.rotation.x = Math.PI / 2;
+    caseBand.position.z = 0.02;
+    chassisGroup.add(caseBand);
+
+    // Solid domed polished silver caseback
+    const caseback = new THREE.Mesh(
+      new THREE.CylinderGeometry(CASE_RADIUS * 0.98, CASE_RADIUS * 0.90, 0.09, 80),
+      polishedSilverMat
+    );
+    caseback.rotation.x = Math.PI / 2;
+    caseback.position.z = -0.15;
+    chassisGroup.add(caseback);
+
+    // 12 O'CLOCK CROWN, STEM & OVAL SUSPENSION BOW (Exact Reference Image 02)
+    const crownAssembly = new THREE.Group();
+    crownAssembly.position.set(0, CASE_RADIUS, 0.02);
+
+    // Stem collar fixed to case
+    const stemCollar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.11, 0.125, 0.16, 28),
+      polishedSilverMat
+    );
+    stemCollar.position.y = 0.08;
+    crownAssembly.add(stemCollar);
+
+    // Movable knurled crown plunger
+    const movableCrown = new THREE.Group();
+    movableCrown.position.y = 0.25;
+    const crownDrum = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.21, 0.21, 0.24, 36),
+      polishedSilverMat
+    );
+    movableCrown.add(crownDrum);
+
+    // 28 crisp vertical knurling ribs around crown perimeter
+    for (let k = 0; k < 28; k++) {
+      const ka = (k / 28) * Math.PI * 2;
+      const rib = new THREE.Mesh(
+        new THREE.BoxGeometry(0.016, 0.22, 0.022),
+        brushedSilverMat
+      );
+      rib.position.set(Math.cos(ka) * 0.212, 0, Math.sin(ka) * 0.212);
+      rib.rotation.y = -ka;
+      movableCrown.add(rib);
+    }
+    crownAssembly.add(movableCrown);
+
+    // Oval Suspension Bow Ring encircling the crown (matches Ref 02 silhouette)
+    const bowCurvePoints = [];
+    for (let b = 0; b <= 40; b++) {
+      const t = (b / 40) * Math.PI * 1.66 - Math.PI * 0.33;
+      const bx = Math.cos(t) * 0.44;
+      const by = 0.27 + Math.sin(t) * 0.34;
+      bowCurvePoints.push(new THREE.Vector3(bx, by, 0));
+    }
+    const bowCurve = new THREE.CatmullRomCurve3(bowCurvePoints);
+    const bowMesh = new THREE.Mesh(
+      new THREE.TubeGeometry(bowCurve, 44, 0.052, 16, false),
+      polishedSilverMat
+    );
+    crownAssembly.add(bowMesh);
+    chassisGroup.add(crownAssembly);
+
+    // 10:30 SIDE-MOUNTED RESET PUSHER (~42 deg counter-clockwise from 12 o'clock)
+    const pusherAssembly = new THREE.Group();
+    const pusherAngle = THREE.MathUtils.degToRad(42);
+    pusherAssembly.position.set(
+      -Math.sin(pusherAngle) * CASE_RADIUS,
+      Math.cos(pusherAngle) * CASE_RADIUS,
+      0.02
+    );
+    pusherAssembly.rotation.z = pusherAngle;
+
+    const pusherCollar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.095, 0.11, 0.12, 24),
+      polishedSilverMat
+    );
+    pusherCollar.position.y = 0.05;
+    pusherAssembly.add(pusherCollar);
+
+    const movablePusher = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.135, 0.135, 0.17, 28),
+      polishedSilverMat
+    );
+    movablePusher.position.y = 0.17;
+    pusherAssembly.add(movablePusher);
+    chassisGroup.add(pusherAssembly);
+
+    registerLayer('chassis', chassisGroup, -0.11, -1.96);
+
+    // ------------------------------------------------------------------------
+    // F. SMOOTH SCROLL PROGRESS & SCENE INTERPOLATION HELPERS
+    // ------------------------------------------------------------------------
+    const clamp01 = (v) => Math.max(0, Math.min(1, v));
+    const smoothRange = (p, start, end) => {
+      const t = clamp01((p - start) / Math.max(0.0001, end - start));
+      return t * t * (3 - 2 * t);
+    };
+
+    // High-precision scroll progress listener over the 900vh pinned stage
+    const updateScrollTarget = () => {
+      const container = scrollContainerRef.current;
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      const maxScroll = Math.max(1, container.offsetHeight - window.innerHeight);
+      const scrolled = -rect.top;
+      stateRef.current.targetProgress = clamp01(scrolled / maxScroll);
+    };
+
+    updateScrollTarget();
+    window.addEventListener('scroll', updateScrollTarget, { passive: true });
+
+    // Mouse parallax listener
+    const onPointerMove = (e) => {
+      stateRef.current.targetMouseX = e.clientX / Math.max(1, window.innerWidth);
+      stateRef.current.targetMouseY = 1.0 - e.clientY / Math.max(1, window.innerHeight);
+    };
+    window.addEventListener('pointermove', onPointerMove, { passive: true });
+
+    // Responsive Resize Handler
+    const onResize = () => {
+      width = window.innerWidth;
+      height = window.innerHeight;
+      camera.aspect = width / height;
+      camera.updateProjectionMatrix();
+      renderer.setSize(width, height);
+      bgUniforms.uResolution.value.set(width, height);
+      updateScrollTarget();
+    };
+    window.addEventListener('resize', onResize);
+
+    // Signal initialization complete
+    setTimeout(() => setIsLoaded(true), 320);
+
+    // ------------------------------------------------------------------------
+    // G. MAIN 60FPS ANIMATION LOOP (PHYSICS, ESCAPEMENT BEAT, 8-SCENE CHOREO)
+    // ------------------------------------------------------------------------
+    let rafId;
+    const clock = new THREE.Clock();
+    const projVec = new THREE.Vector3();
+    let lastHudClockUpdate = 0;
+    let lastUiSync = 0;
+
+    const animate = () => {
+      rafId = requestAnimationFrame(animate);
+      const dt = Math.min(clock.getDelta(), 0.05);
+      const elapsed = clock.getElapsedTime();
+
+      // Smooth scrub damping equivalent to GSAP ScrollTrigger scrub: 0.9
+      const scrubEase = 1 - Math.exp(-dt * 8.5);
+      stateRef.current.progress +=
+        (stateRef.current.targetProgress - stateRef.current.progress) * scrubEase;
+      if (Math.abs(stateRef.current.targetProgress - stateRef.current.progress) < 0.0001) {
+        stateRef.current.progress = stateRef.current.targetProgress;
+      }
+      const p = stateRef.current.progress;
+
+      // Throttle React UI state updates cleanly (~30fps) while Three.js runs at 60fps
+      const now = performance.now();
+      if (now - lastUiSync > 28 || p <= 0.005 || p >= 0.995) {
+        lastUiSync = now;
+        setScrollProgress(p);
+
+        let sceneNum = 1;
+        if (p < 0.14) sceneNum = 1;
+        else if (p < 0.25) sceneNum = 2;
+        else if (p < 0.40) sceneNum = 3;
+        else if (p < 0.52) sceneNum = 4;
+        else if (p < 0.66) sceneNum = 5;
+        else if (p < 0.79) sceneNum = 6;
+        else if (p < 0.90) sceneNum = 7;
+        else sceneNum = 8;
+        setActiveScene(sceneNum);
+      }
+
+      // Smooth mouse & mechanical button damping
+      stateRef.current.mouseX += (stateRef.current.targetMouseX - stateRef.current.mouseX) * 0.06;
+      stateRef.current.mouseY += (stateRef.current.targetMouseY - stateRef.current.mouseY) * 0.06;
+      stateRef.current.crownPress +=
+        (stateRef.current.crownPressTarget - stateRef.current.crownPress) * 0.22;
+      stateRef.current.pusherPress +=
+        (stateRef.current.pusherPressTarget - stateRef.current.pusherPress) * 0.22;
+
+      // 1. Update Background Iridescent Fluid Shader Uniforms across scenes
+      bgUniforms.uTime.value = elapsed;
+      bgUniforms.uProgress.value = p;
+      bgUniforms.uMouse.value.set(stateRef.current.mouseX, stateRef.current.mouseY);
+      bgUniforms.uWaveFreq.value = 0.92 + Math.sin(p * Math.PI) * 0.35 + smoothRange(p, 0.85, 1.0) * 0.25;
+      bgUniforms.uColorShift.value = 0.12 + p * 0.52;
+      bgUniforms.uIntensity.value =
+        0.58 +
+        smoothRange(p, 0.25, 0.45) * 0.24 -
+        smoothRange(p, 0.52, 0.78) * 0.16 +
+        smoothRange(p, 0.86, 1.0) * 0.36;
+
+      // 2. Real-Time Horological Escapement & Chronograph Kinematics (18,000 A/h = 2.5 Hz)
+      const oscFreq = 2.5 * Math.PI * 2;
+      const balanceAngle = Math.sin(elapsed * oscFreq) * 1.15;
+      balanceGroup.rotation.z = balanceAngle;
+      // Hairspring radial breathing synchronized with balance wheel
+      const breath = 1.0 + Math.sin(elapsed * oscFreq) * 0.045;
+      hairspringMesh.scale.set(breath, breath, 1);
+      // Pallet fork impulse rocking
+      palletGroup.rotation.z = Math.tanh(Math.sin(elapsed * oscFreq) * 3.0) * 0.14;
+
+      if (stateRef.current.chronoRunning) {
+        stateRef.current.chronoElapsed += dt;
+        // 5 beats per second stepping impulse on escape & sweep hand
+        const beatStep = Math.floor(stateRef.current.chronoElapsed * 5) / 5;
+        const smoothSweep = THREE.MathUtils.lerp(stateRef.current.chronoElapsed, beatStep, 0.35);
+
+        sweepHandPivot.rotation.z = -(smoothSweep / 60) * Math.PI * 2;
+        subdialPivot.rotation.z = -(stateRef.current.chronoElapsed / 1800) * Math.PI * 2;
+
+        // Gear train rotation proportional to torque flow
+        escapeGroup.rotation.z = -smoothSweep * 1.4;
+        fourthGroup.rotation.z = -smoothSweep * 0.35;
+        thirdGroup.rotation.z = smoothSweep * 0.14;
+        centerWheelGroup.rotation.z = -smoothSweep * 0.05;
+        barrelGroup.rotation.z = smoothSweep * 0.015;
+
+        if (elapsed - lastHudClockUpdate > 0.08) {
+          lastHudClockUpdate = elapsed;
+          const totalSec = stateRef.current.chronoElapsed % 3600;
+          const mins = Math.floor(totalSec / 60);
+          const secs = Math.floor(totalSec % 60);
+          const tenths = Math.floor((totalSec * 10) % 10);
+          setChronoDisplay(
+            `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${tenths}`
+          );
+        }
+      }
+
+      // Physical Crown & 10:30 Pusher Button Actuation
+      movableCrown.position.y = 0.25 - stateRef.current.crownPress * 0.065;
+      movablePusher.position.y = 0.17 - stateRef.current.pusherPress * 0.055;
+
+      // ----------------------------------------------------------------------
+      // 3. 8-SCENE CONTINUOUS SCROLL CHOREOGRAPHY
+      // ----------------------------------------------------------------------
+      const isMobile = width < 768;
+
+      // Scene 03: Physical Materialization Wipe (25% -> 39%)
+      const materializeT = smoothRange(p, 0.24, 0.39);
+      // Sweeps clipping plane from bottom (-2.3) to top (+2.4) so 3D metal emerges out of 2D lines
+      materializationClipPlane.constant = THREE.MathUtils.lerp(-2.35, 2.55, materializeT);
+      watchGroup.visible = p > 0.235;
+
+      // Scene 04: Stopwatch Rises from Surface (40% -> 52%)
+      const riseT = smoothRange(p, 0.40, 0.52);
+      const shadowFade = smoothRange(p, 0.40, 0.48) * (1 - smoothRange(p, 0.48, 0.54));
+      contactShadowMesh.material.opacity = shadowFade * 0.75;
+      contactShadowMesh.scale.setScalar(1.0 + smoothRange(p, 0.42, 0.52) * 0.45);
+
+      // Scene 05 -> 06 -> 07: Exploded Mechanical View & Reassembly (52% -> 90%)
+      const explodeOut = smoothRange(p, 0.52, 0.66);
+      const reassembleIn = smoothRange(p, 0.79, 0.90);
+      const explodeFactor = explodeOut * (1.0 - reassembleIn);
+
+      Object.keys(layers).forEach((key) => {
+        const layer = layers[key];
+        layer.group.position.z = THREE.MathUtils.lerp(
+          layer.assembledZ,
+          layer.explodedZ,
+          explodeFactor
+        );
+
+        // Component hover/selection highlight in Scene 06
+        const isHighlighted = stateRef.current.highlightedPart === key;
+        layer.highlightMeshes.forEach((mesh, idx) => {
+          if (mesh.material && mesh.material.emissive) {
+            if (isHighlighted) {
+              mesh.material.emissive.setHex(0x3b82f6);
+              mesh.material.emissiveIntensity = 0.65;
+            } else {
+              mesh.material.emissive.copy(layer.originalEmissives[idx]);
+              mesh.material.emissiveIntensity = key === 'palletFork' ? 0.1 : 0.0;
+            }
+          }
+        });
+      });
+
+      // Scene 08: Final Hero Positioning -> CENTRE-LEFT on desktop (90% -> 100%)
+      const heroSettleT = smoothRange(p, 0.89, 0.98);
+      const targetX = isMobile
+        ? 0
+        : THREE.MathUtils.lerp(0, -1.68, heroSettleT);
+      const targetY = isMobile
+        ? THREE.MathUtils.lerp(0, 0.88, heroSettleT)
+        : THREE.MathUtils.lerp(-0.22 * (1 - riseT), 0.04, riseT);
+
+      // Subtle living hover float
+      const floatY = Math.sin(elapsed * 1.4) * 0.045 * smoothRange(p, 0.42, 0.50);
+      masterRoot.position.set(targetX, targetY + floatY, 0);
+
+      // Camera & Watch 3D Orientation across all 8 scenes
+      const camApproachZ = THREE.MathUtils.lerp(8.2, 6.4, smoothRange(p, 0.14, 0.25));
+      const camExplodeZ = THREE.MathUtils.lerp(camApproachZ, isMobile ? 8.6 : 7.35, explodeFactor);
+      const camFinalZ = THREE.MathUtils.lerp(camExplodeZ, isMobile ? 7.2 : 6.15, heroSettleT);
+      camera.position.set(0, 0, camFinalZ);
+
+      // Watch rotation choreography:
+      // Scene 03: Flat orthographic alignment with blueprint (rotX = 0, rotY = 0)
+      // Scene 04: Graceful 3/4 tilt showing case thickness, crown & 10:30 pusher
+      // Scene 05-06: Angled 3/4 horological inspection view so all 15 Z-layers separate cleanly
+      // Scene 08: Refined luxury hero 3/4 angle with subtle interactive pointer tilt
+      const pointerTiltX = (stateRef.current.mouseY - 0.5) * 0.24 * smoothRange(p, 0.38, 0.45);
+      const pointerTiltY = (stateRef.current.mouseX - 0.5) * 0.32 * smoothRange(p, 0.38, 0.45);
+
+      const s4RotY = Math.sin(smoothRange(p, 0.40, 0.52) * Math.PI) * 0.42;
+      const s4RotX = -Math.sin(smoothRange(p, 0.40, 0.52) * Math.PI) * 0.24;
+
+      const s5RotY = explodeFactor * (isMobile ? 0.56 : 0.66);
+      const s5RotX = explodeFactor * -0.22;
+
+      const s8RotY = heroSettleT * 0.26 + Math.sin(elapsed * 0.65) * 0.06 * heroSettleT;
+      const s8RotX = heroSettleT * -0.08 + Math.cos(elapsed * 0.55) * 0.035 * heroSettleT;
+
+      watchGroup.rotation.x = s4RotX + s5RotX + s8RotX + pointerTiltX;
+      watchGroup.rotation.y = s4RotY + s5RotY + s8RotY + pointerTiltY;
+      watchGroup.rotation.z = Math.sin(elapsed * 0.45) * 0.02 * heroSettleT;
+
+      // 4. Project 3D Coordinates of the 8 Core Movement Components for Scene 06 SVG Leader Lines
+      if (p > 0.62 && p < 0.81) {
+        const nextCoords = {};
+        MOVEMENT_ANNOTATIONS.forEach((item) => {
+          const lyr = layers[item.id];
+          if (lyr) {
+            lyr.group.getWorldPosition(projVec);
+            projVec.project(camera);
+            nextCoords[item.id] = {
+              x: (projVec.x * 0.5 + 0.5) * width,
+              y: (-projVec.y * 0.5 + 0.5) * height,
+            };
+          }
+        });
+        setCalloutCoords(nextCoords);
+      }
+
+      // Render Background Shader first, then 3D Stopwatch Scene on top
+      renderer.autoClear = false;
+      renderer.clear();
+      renderer.render(bgScene, bgCamera);
+      renderer.clearDepth();
+      renderer.render(scene, camera);
+    };
+
+    animate();
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('scroll', updateScrollTarget);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('resize', onResize);
+      if (mount.contains(renderer.domElement)) {
+        mount.removeChild(renderer.domElement);
+      }
+      renderer.dispose();
+    };
+  }, []);
+
+  // --------------------------------------------------------------------------
+  // 9. DERIVED SCENE OPACITIES & TRANSITION VALUES FOR UI OVERLAYS
+  // --------------------------------------------------------------------------
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+  const smoothStep = (p, a, b) => {
+    const t = clamp01((p - a) / Math.max(0.0001, b - a));
+    return t * t * (3 - 2 * t);
+  };
+
+  // Scene 01–03 Drafting Paper values
+  const blueprintDrawProgress = smoothStep(scrollProgress, 0.0, 0.14);
+  const blueprintApproachScale = 0.94 + smoothStep(scrollProgress, 0.13, 0.26) * 0.24;
+  const blueprintOpacity =
+    scrollProgress < 0.24
+      ? 1
+      : 1 - smoothStep(scrollProgress, 0.24, 0.36);
+
+  // Scene 06 Technical Annotations reveal progress
+  const annotationsOpacity =
+    smoothStep(scrollProgress, 0.65, 0.68) * (1 - smoothStep(scrollProgress, 0.77, 0.80));
+  const annotationsRevealCount = Math.floor(smoothStep(scrollProgress, 0.66, 0.75) * 8.99);
+
+  // Scene 08 Final Hero Right-Side Editorial Presentation opacity
+  const heroCopyOpacity = smoothStep(scrollProgress, 0.90, 0.96);
+
+  return (
+    <div className="relative min-h-screen text-[#f4f2ed] selection:bg-[#f4f2ed] selection:text-[#06070a]">
+      {/* ====================================================================
+          PRELOADER CURTAIN
+         ==================================================================== */}
+      <div
+        className={`fixed inset-0 z-50 bg-[#06070a] flex flex-col items-center justify-center transition-opacity duration-700 pointer-events-none ${
+          isLoaded ? 'opacity-0' : 'opacity-100'
+        }`}
+      >
+        <div className="text-xs font-mono-tech tracking-[0.38em] text-[#f4f2ed]/60 mb-3">
+          CALIBRE GX-01 · GENÈVE
+        </div>
+        <div className="font-editorial text-3xl sm:text-4xl tracking-[0.18em] text-[#f4f2ed]">
+          GLOUX.INC
+        </div>
+        <div className="mt-6 w-40 h-[1px] bg-white/15 overflow-hidden">
+          <div className="h-full bg-[#f4f2ed] w-full animate-pulse" />
+        </div>
+      </div>
+
+      {/* ====================================================================
+          FIXED TOP LUXURY NAVIGATION & SCROLL TELEMETRY BAR
+         ==================================================================== */}
+      <header className="fixed top-0 left-0 right-0 z-40 px-5 sm:px-10 py-4 sm:py-5 flex items-center justify-between pointer-events-none">
+        <a
+          href="#top"
+          onClick={(e) => {
+            e.preventDefault();
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          className="pointer-events-auto flex items-center gap-3 group"
+        >
+          <span className="w-2 h-2 rounded-full bg-[#c9232b] group-hover:scale-125 transition-transform" />
+          <span className="font-tech font-semibold tracking-[0.26em] text-sm sm:text-base text-[#f4f2ed]">
+            GLOUX.INC
+          </span>
+        </a>
+
+        {/* Minimal Scene Telemetry Pill (Desktop) */}
+        <div className="hidden lg:flex items-center gap-1.5 bg-[#090b10]/70 backdrop-blur-md border border-white/10 rounded-full px-3 py-1.5 pointer-events-auto">
+          {SCENE_CHAPTERS.map((sc) => {
+            const isCurrent = activeScene === sc.id;
+            return (
+              <button
+                key={sc.id}
+                onClick={() => scrollToProgress(sc.progress)}
+                className={`px-2.5 py-1 rounded-full text-[10px] font-mono-tech tracking-[0.14em] transition-all cursor-pointer ${
+                  isCurrent
+                    ? 'bg-[#f4f2ed] text-[#06070a] font-medium'
+                    : 'text-[#f4f2ed]/55 hover:text-[#f4f2ed]'
+                }`}
+              >
+                {sc.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="pointer-events-auto flex items-center gap-4">
+          <span className="hidden sm:inline-block font-mono-tech text-[11px] tracking-[0.18em] text-[#f4f2ed]/65">
+            {Math.round(scrollProgress * 100)
+              .toString()
+              .padStart(3, '0')}
+            %
+          </span>
+          <button
+            onClick={() => {
+              setInquirySent(false);
+              setInquiryOpen(true);
+            }}
+            className="px-4 py-2 text-[11px] font-mono-tech tracking-[0.2em] uppercase border border-[#f4f2ed]/30 bg-[#080a0f]/60 backdrop-blur-md hover:bg-[#f4f2ed] hover:text-[#06070a] transition-colors cursor-pointer"
+          >
+            ACQUIRE
+          </button>
+        </div>
+      </header>
+
+      {/* ====================================================================
+          PINNED 3D WEBGL + SHADER VIEWPORT (FIXED BACKGROUND STAGE)
+         ==================================================================== */}
+      <div
+        ref={canvasMountRef}
+        className="fixed inset-0 z-10 w-full h-full pointer-events-none"
+        aria-hidden="true"
+      />
+
+      {/* ====================================================================
+          SCENE 01–03: ENGINEERING BLUEPRINT DRAFTING SHEET OVERLAY
+         ==================================================================== */}
+      {blueprintOpacity > 0.01 && (
+        <EngineeringBlueprintSheet
+          drawProgress={blueprintDrawProgress}
+          approachScale={blueprintApproachScale}
+          sheetOpacity={blueprintOpacity}
+        />
+      )}
+
+      {/* Scene 01 Initial Scroll Prompt */}
+      {scrollProgress < 0.08 && (
+        <div
+          style={{ opacity: 1 - scrollProgress / 0.08 }}
+          className="fixed bottom-6 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center gap-2 pointer-events-none"
+        >
+          <span className="text-[10px] font-mono-tech tracking-[0.32em] uppercase text-[#f4f2ed]/85 bg-[#06070a]/65 backdrop-blur-md px-3.5 py-1 rounded-full border border-white/10">
+            SCROLL TO ENGINEER · SCENE 01 / 08
+          </span>
+        </div>
+      )}
+
+      {/* ====================================================================
+          SCENE-SPECIFIC MINIMAL EDITORIAL CAPTIONS (SCENES 03, 04, 05, 07)
+         ==================================================================== */}
+      {/* Scene 03 Caption */}
+      {scrollProgress >= 0.27 && scrollProgress <= 0.40 && (
+        <div
+          style={{
+            opacity: smoothStep(scrollProgress, 0.27, 0.31) * (1 - smoothStep(scrollProgress, 0.37, 0.40)),
+          }}
+          className="fixed bottom-10 left-6 sm:left-12 z-30 max-w-sm pointer-events-none"
+        >
+          <div className="text-[10px] font-mono-tech tracking-[0.28em] text-[#7ee8fa] mb-1.5">
+            03 // MATERIALIZATION
+          </div>
+          <h2 className="font-editorial text-2xl sm:text-3xl font-medium text-[#f4f2ed]">
+            From Graphite Line to Hand-Polished Alloy.
+          </h2>
+        </div>
+      )}
+
+      {/* Scene 04 Caption */}
+      {scrollProgress >= 0.41 && scrollProgress <= 0.52 && (
+        <div
+          style={{
+            opacity: smoothStep(scrollProgress, 0.41, 0.44) * (1 - smoothStep(scrollProgress, 0.49, 0.52)),
+          }}
+          className="fixed bottom-10 left-6 sm:left-12 z-30 max-w-sm pointer-events-none"
+        >
+          <div className="text-[10px] font-mono-tech tracking-[0.28em] text-[#f4f2ed]/65 mb-1.5">
+            04 // ELEVATION & BALANCE
+          </div>
+          <h2 className="font-editorial text-2xl sm:text-3xl font-medium text-[#f4f2ed]">
+            52.4 mm Vintage Instrument Proportions.
+          </h2>
+          <p className="text-xs text-[#f4f2ed]/70 mt-1.5 leading-relaxed">
+            12 o’clock knurled start-stop crown with oval bow and 10:30 flyback reset pusher.
+          </p>
+        </div>
+      )}
+
+      {/* Scene 05 Caption */}
+      {scrollProgress >= 0.54 && scrollProgress <= 0.65 && (
+        <div
+          style={{
+            opacity: smoothStep(scrollProgress, 0.54, 0.57) * (1 - smoothStep(scrollProgress, 0.62, 0.65)),
+          }}
+          className="fixed bottom-10 left-6 sm:left-12 z-30 max-w-md pointer-events-none"
+        >
+          <div className="text-[10px] font-mono-tech tracking-[0.28em] text-[#e3be68] mb-1.5">
+            05 // EXPLODED MECHANICAL ARCHITECTURE
+          </div>
+          <h2 className="font-editorial text-2xl sm:text-3xl font-medium text-[#f4f2ed]">
+            Fifteen Precision Layers Along the Calibre Axis.
+          </h2>
+          <p className="text-xs text-[#f4f2ed]/70 mt-1.5 leading-relaxed">
+            Pure mainspring energy storage—zero electronics, zero batteries.
+          </p>
+        </div>
+      )}
+
+      {/* Scene 07 Caption */}
+      {scrollProgress >= 0.80 && scrollProgress <= 0.89 && (
+        <div
+          style={{
+            opacity: smoothStep(scrollProgress, 0.80, 0.82) * (1 - smoothStep(scrollProgress, 0.86, 0.89)),
+          }}
+          className="fixed bottom-10 left-6 sm:left-12 z-30 max-w-sm pointer-events-none"
+        >
+          <div className="text-[10px] font-mono-tech tracking-[0.28em] text-[#7ee8fa] mb-1.5">
+            07 // HOROLOGICAL REASSEMBLY
+          </div>
+          <h2 className="font-editorial text-2xl sm:text-3xl font-medium text-[#f4f2ed]">
+            Seating the Swiss Lever Gear Train.
+          </h2>
+        </div>
+      )}
+
+      {/* ====================================================================
+          SCENE 06: TECHNICAL COMPONENT ANNOTATIONS + 3D LEADER LINES
+         ==================================================================== */}
+      {annotationsOpacity > 0.01 && (
+        <div
+          style={{ opacity: annotationsOpacity }}
+          className="fixed inset-0 z-30 pointer-events-none overflow-hidden"
+        >
+          {/* Header badge */}
+          <div className="absolute top-16 sm:top-20 left-1/2 -translate-x-1/2 text-center">
+            <span className="text-[10px] font-mono-tech tracking-[0.3em] uppercase text-[#e3be68] bg-[#06070a]/75 backdrop-blur-md px-3.5 py-1 rounded-full border border-[#e3be68]/30">
+              06 // CALIBRE GX-01 MOVEMENT ANATOMY · HOVER COMPONENT TO INSPECT
+            </span>
+          </div>
+
+          {/* Dynamic SVG Leader Lines connecting 3D projected coordinates to technical cards */}
+          <svg className="hidden md:block absolute inset-0 w-full h-full">
+            {MOVEMENT_ANNOTATIONS.map((item, index) => {
+              if (index >= annotationsRevealCount) return null;
+              const pt = calloutCoords[item.id];
+              if (!pt) return null;
+
+              const isLeft = item.side === 'left';
+              const targetX = isLeft ? Math.min(pt.x - 45, window.innerWidth * 0.25) : Math.max(pt.x + 45, window.innerWidth * 0.75);
+              const targetY = (item.topPct / 100) * window.innerHeight + 18;
+              const elbowX = isLeft ? targetX + 26 : targetX - 26;
+              const isActive = highlightedPart === item.id;
+
+              return (
+                <g key={item.id}>
+                  <polyline
+                    points={`${pt.x},${pt.y} ${elbowX},${targetY} ${targetX},${targetY}`}
+                    fill="none"
+                    stroke={isActive ? '#7ee8fa' : 'rgba(244, 242, 237, 0.42)'}
+                    strokeWidth={isActive ? '1.6' : '1'}
+                  />
+                  <circle
+                    cx={pt.x}
+                    cy={pt.y}
+                    r={isActive ? '4.5' : '3'}
+                    fill={isActive ? '#7ee8fa' : '#e3be68'}
+                  />
+                </g>
+              );
+            })}
+          </svg>
+
+          {/* Left & Right Flank Technical Cards (Desktop) */}
+          <div className="hidden md:block">
+            {MOVEMENT_ANNOTATIONS.map((item, index) => {
+              const visible = index < annotationsRevealCount;
+              const isLeft = item.side === 'left';
+              const isActive = highlightedPart === item.id;
+
+              return (
+                <div
+                  key={item.id}
+                  onMouseEnter={() => setHighlightedPart(item.id)}
+                  onMouseLeave={() => setHighlightedPart(null)}
+                  style={{
+                    top: `${item.topPct}%`,
+                    opacity: visible ? 1 : 0,
+                    transform: visible
+                      ? 'translateY(0px)'
+                      : `translateY(10px) translateX(${isLeft ? '-12px' : '12px'})`,
+                  }}
+                  className={`pointer-events-auto fixed ${
+                    isLeft ? 'left-6 lg:left-10 text-left' : 'right-6 lg:right-10 text-right'
+                  } w-[240px] lg:w-[275px] p-3 rounded-[2px] transition-all duration-300 cursor-pointer backdrop-blur-md border ${
+                    isActive
+                      ? 'bg-[#0d121d]/90 border-[#7ee8fa]/70 shadow-[0_0_25px_rgba(126,232,250,0.2)]'
+                      : 'bg-[#07090e]/72 border-white/12 hover:border-white/35'
+                  }`}
+                >
+                  <div className="text-[9px] font-mono-tech tracking-[0.22em] text-[#e3be68]">
+                    {item.code}
+                  </div>
+                  <div className="text-xs font-tech font-semibold tracking-[0.16em] text-[#f4f2ed] mt-0.5">
+                    {item.title}
+                  </div>
+                  <p className="text-[11px] text-[#f4f2ed]/75 leading-snug mt-1">
+                    {item.description}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Mobile Compact Bottom Carousel for Annotations */}
+          <div className="md:hidden fixed bottom-4 left-3 right-3 flex gap-2.5 overflow-x-auto pb-1 pointer-events-auto">
+            {MOVEMENT_ANNOTATIONS.map((item, index) => {
+              if (index >= Math.max(2, annotationsRevealCount)) return null;
+              const isActive = highlightedPart === item.id;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => setHighlightedPart(isActive ? null : item.id)}
+                  className={`flex-shrink-0 w-60 text-left p-3 rounded border backdrop-blur-md ${
+                    isActive
+                      ? 'bg-[#0d121d]/95 border-[#7ee8fa]'
+                      : 'bg-[#07090e]/85 border-white/15'
+                  }`}
+                >
+                  <div className="text-[9px] font-mono-tech tracking-[0.2em] text-[#e3be68]">
+                    {item.title}
+                  </div>
+                  <p className="text-[11px] text-[#f4f2ed]/80 mt-1 leading-snug">
+                    {item.description}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* ====================================================================
+          SCENE 08: FINAL HERO COMPOSITION (RIGHT-SIDE LUXURY PRESENTATION)
+          Stopwatch sits on CENTRE-LEFT; Right side holds editorial presentation
+         ==================================================================== */}
+      {heroCopyOpacity > 0.01 && (
+        <div
+          style={{ opacity: heroCopyOpacity }}
+          className="fixed inset-0 z-30 pointer-events-none flex items-end md:items-center justify-center md:justify-end px-5 sm:px-10 lg:px-16 pb-8 md:pb-0"
+        >
+          <div className="pointer-events-auto w-full md:w-[48%] lg:w-[44%] max-w-xl bg-[#07090f]/68 md:bg-[#07090f]/55 backdrop-blur-xl border border-white/12 p-6 sm:p-8 lg:p-10 rounded-[3px] shadow-[0_30px_80px_rgba(0,0,0,0.75)]">
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <span className="text-[10px] sm:text-[11px] font-mono-tech tracking-[0.28em] uppercase text-[#e3be68]">
+                GLOUX.INC · CALIBRE GX-01
+              </span>
+              <span className="text-[11px] font-mono-tech tracking-[0.14em] text-[#7ee8fa] bg-[#7ee8fa]/10 border border-[#7ee8fa]/25 px-2.5 py-0.5 rounded-full">
+                {chronoDisplay}
+              </span>
+            </div>
+
+            <h1 className="font-editorial text-4xl sm:text-5xl lg:text-[54px] leading-[1.03] font-normal text-[#f4f2ed] tracking-[-0.01em]">
+              Time, Engineered <span className="italic text-[#e8e2d5]">by Hand.</span>
+            </h1>
+
+            <p className="mt-4 text-xs sm:text-sm text-[#f4f2ed]/75 leading-relaxed font-light">
+              A restored 1968 mechanical split-fifth chronograph instrument. Housed in hand-polished
+              52.4 mm silver-alloy architecture with a 17-jewel manual-wind Swiss lever movement.
+            </p>
+
+            {/* Technical Horological Spec Strip */}
+            <div className="grid grid-cols-3 gap-3 my-6 py-3.5 border-y border-white/12 text-left">
+              <div>
+                <div className="text-[9px] font-mono-tech tracking-[0.2em] text-[#f4f2ed]/50 uppercase">
+                  FREQUENCY
+                </div>
+                <div className="text-xs sm:text-sm font-mono-tech text-[#f4f2ed] mt-0.5">
+                  18,000 A/h
+                </div>
+              </div>
+              <div>
+                <div className="text-[9px] font-mono-tech tracking-[0.2em] text-[#f4f2ed]/50 uppercase">
+                  PRECISION
+                </div>
+                <div className="text-xs sm:text-sm font-mono-tech text-[#f4f2ed] mt-0.5">
+                  1/5th Sec
+                </div>
+              </div>
+              <div>
+                <div className="text-[9px] font-mono-tech tracking-[0.2em] text-[#f4f2ed]/50 uppercase">
+                  RESERVE
+                </div>
+                <div className="text-xs sm:text-sm font-mono-tech text-[#f4f2ed] mt-0.5">
+                  42 Hours
+                </div>
+              </div>
+            </div>
+
+            {/* Interactive Physical Crown & Pusher Controls */}
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                onClick={handleStartStop}
+                className="flex-1 min-w-[140px] py-3 px-5 bg-[#f4f2ed] text-[#06070a] font-mono-tech text-[11px] font-medium tracking-[0.22em] uppercase hover:bg-white transition-all cursor-pointer"
+              >
+                {chronoRunning ? 'STOP CROWN' : 'START CROWN'}
+              </button>
+              <button
+                onClick={handleReset}
+                className="py-3 px-5 border border-white/25 text-[#f4f2ed] font-mono-tech text-[11px] tracking-[0.22em] uppercase hover:border-[#c9232b] hover:text-[#ff6b72] transition-all cursor-pointer"
+              >
+                RESET 10:30
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ====================================================================
+          900VH PINNED SCROLL DRIVER TRACK FOR SCENES 01 – 08
+         ==================================================================== */}
+      <div
+        id="top"
+        ref={scrollContainerRef}
+        className="relative w-full h-[900vh] z-0 pointer-events-none"
+      />
+
+      {/* ====================================================================
+          SURROUNDING LUXURY EDITORIAL WEBSITE SECTIONS (POST-PINNED SEQUENCE)
+         ==================================================================== */}
+      <main className="relative z-30 bg-gradient-to-b from-transparent via-[#06070a]/92 to-[#06070a] pt-24 pb-28 px-5 sm:px-10 lg:px-20">
+        <div className="max-w-6xl mx-auto space-y-28 sm:space-y-36">
+          {/* SECTION 1: ENGINEERING */}
+          <section id="engineering" className="grid md:grid-cols-12 gap-10 items-start pt-12 border-t border-white/12">
+            <div className="md:col-span-5">
+              <div className="text-[10px] font-mono-tech tracking-[0.3em] text-[#e3be68] uppercase mb-3">
+                01 // MECHANICAL ENGINEERING
+              </div>
+              <h2 className="font-editorial text-3xl sm:text-5xl font-normal leading-tight">
+                Pure Kinetic Energy, Stored in Tempered Steel.
+              </h2>
+            </div>
+            <div className="md:col-span-7 space-y-5 text-sm sm:text-base text-[#f4f2ed]/75 font-light leading-relaxed">
+              <p>
+                Every GLOUX Calibre GX-01 stopwatch operates exclusively on mechanical tension. Rotating
+                the 12 o’clock knurled crown coils an alloy mainspring inside the brass barrel,
+                delivering forty-two hours of calibrated torque across four precision-milled gear stages.
+              </p>
+              <p>
+                Engaging the 10:30 side pusher actuates an internal column-wheel and heart-piece flyback
+                lever, returning the central sweep hand instantaneously to the crimson 60 index without
+                interrupting balance oscillation.
+              </p>
+            </div>
+          </section>
+
+          {/* SECTION 2: MOVEMENT ARCHITECTURE */}
+          <section id="movement" className="border-t border-white/12 pt-14">
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between mb-12 gap-4">
+              <div>
+                <div className="text-[10px] font-mono-tech tracking-[0.3em] text-[#7ee8fa] uppercase mb-3">
+                  02 // CALIBRE GX-01 ARCHITECTURE
+                </div>
+                <h2 className="font-editorial text-3xl sm:text-5xl font-normal">
+                  Eight Regulated Stages of Motion.
+                </h2>
+              </div>
+              <div className="font-mono-tech text-xs text-[#f4f2ed]/60">
+                SWISS LEVER ESCAPEMENT · 17 SYNTHETIC RUBIES
+              </div>
+            </div>
+
+            <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-5">
+              {MOVEMENT_ANNOTATIONS.map((comp, idx) => (
+                <div
+                  key={comp.id}
+                  className="p-6 bg-white/[0.03] border border-white/10 hover:border-[#e3be68]/50 transition-colors rounded-[2px]"
+                >
+                  <div className="flex items-center justify-between text-[10px] font-mono-tech text-[#e3be68] mb-3">
+                    <span>0{idx + 1}</span>
+                    <span>{comp.code.split('·')[0]}</span>
+                  </div>
+                  <h3 className="font-tech text-sm font-semibold tracking-[0.16em] text-[#f4f2ed] mb-2">
+                    {comp.title}
+                  </h3>
+                  <p className="text-xs text-[#f4f2ed]/70 leading-relaxed">
+                    {comp.description}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {/* SECTION 3: CRAFTSMANSHIP & RESTORATION */}
+          <section id="craftsmanship" className="grid md:grid-cols-3 gap-8 border-t border-white/12 pt-14">
+            <div className="p-7 bg-white/[0.025] border border-white/10">
+              <div className="text-[10px] font-mono-tech tracking-[0.26em] text-[#f4f2ed]/50 mb-3">
+                CASEWORK
+              </div>
+              <h3 className="font-editorial text-2xl text-[#f4f2ed] mb-3">
+                Mirror-Polished Silver Alloy
+              </h3>
+              <p className="text-xs sm:text-sm text-[#f4f2ed]/70 leading-relaxed font-light">
+                Each 52.4 mm vintage case is hand-lapped to preserve original stepped bezel geometry,
+                knurled crown teeth, and watertight snap caseback tolerances.
+              </p>
+            </div>
+
+            <div className="p-7 bg-white/[0.025] border border-white/10">
+              <div className="text-[10px] font-mono-tech tracking-[0.26em] text-[#f4f2ed]/50 mb-3">
+                ENAMEL DIAL
+              </div>
+              <h3 className="font-editorial text-2xl text-[#f4f2ed] mb-3">
+                Pad-Printed 1/5th Second Scale
+              </h3>
+              <p className="text-xs sm:text-sm text-[#f4f2ed]/70 leading-relaxed font-light">
+                Warm porcelain-white dials carry crisp Arabic numerals, a crimson 60-second zenith
+                marker, and a recessed 30-minute subdial for unmistakable legibility.
+              </p>
+            </div>
+
+            <div className="p-7 bg-white/[0.025] border border-white/10">
+              <div className="text-[10px] font-mono-tech tracking-[0.26em] text-[#f4f2ed]/50 mb-3">
+                REGULATION
+              </div>
+              <h3 className="font-editorial text-2xl text-[#f4f2ed] mb-3">
+                Five-Position Chronometer Timing
+              </h3>
+              <p className="text-xs sm:text-sm text-[#f4f2ed]/70 leading-relaxed font-light">
+                Every Nivarox hairspring is poising-adjusted by hand to guarantee isochronous 2.5 Hz
+                oscillation across temperature variations.
+              </p>
+            </div>
+          </section>
+
+          {/* SECTION 4: BRAND PHILOSOPHY FINALE */}
+          <section className="text-center py-16 sm:py-24 border-t border-white/12">
+            <div className="text-[10px] font-mono-tech tracking-[0.38em] text-[#e3be68] uppercase mb-4">
+              GLOUX.INC · MANIFESTO
+            </div>
+            <blockquote className="font-editorial text-4xl sm:text-6xl lg:text-7xl font-normal tracking-tight text-[#f4f2ed] max-w-4xl mx-auto leading-[1.06]">
+              “TIME, ENGINEERED BY HAND.”
+            </blockquote>
+            <p className="mt-6 text-xs sm:text-sm text-[#f4f2ed]/65 max-w-lg mx-auto leading-relaxed">
+              Numbered atelier restoration series. Each instrument is delivered with its original
+              drafting specification sheet and five-position timing certificate.
+            </p>
+
+            <div className="mt-10 flex flex-wrap items-center justify-center gap-4">
+              <button
+                onClick={() => {
+                  setInquirySent(false);
+                  setInquiryOpen(true);
+                }}
+                className="px-7 py-3.5 bg-[#f4f2ed] text-[#06070a] font-mono-tech text-xs font-medium tracking-[0.24em] uppercase hover:bg-white transition-colors cursor-pointer"
+              >
+                REQUEST PRIVATE ALLOCATION
+              </button>
+              <button
+                onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+                className="px-7 py-3.5 border border-white/25 text-[#f4f2ed] font-mono-tech text-xs tracking-[0.24em] uppercase hover:border-white transition-colors cursor-pointer"
+              >
+                REPLAY BLUEPRINT SEQUENCE ↑
+              </button>
+            </div>
+          </section>
+
+          {/* Minimal Luxury Footer */}
+          <footer className="border-t border-white/10 pt-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-[11px] font-mono-tech text-[#f4f2ed]/45">
+            <div>© {new Date().getFullYear()} GLOUX.INC · GENÈVE / SWITZERLAND</div>
+            <div>CALIBRE GX-01 · MECHANICAL CHRONOGRAPH ARCHIVE</div>
+          </footer>
+        </div>
+      </main>
+
+      {/* ====================================================================
+          PRIVATE ALLOCATION MODAL
+         ==================================================================== */}
+      {inquiryOpen && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="relative w-full max-w-md bg-[#0b0d14] border border-white/15 p-7 sm:p-9 rounded-[3px] shadow-2xl">
+            <button
+              onClick={() => setInquiryOpen(false)}
+              className="absolute top-4 right-5 text-xs font-mono-tech text-[#f4f2ed]/60 hover:text-white cursor-pointer"
+            >
+              [ESC]
+            </button>
+
+            <div className="text-[10px] font-mono-tech tracking-[0.28em] text-[#e3be68] uppercase mb-2">
+              GLOUX.INC PRIVATE ATELIER
+            </div>
+            <h3 className="font-editorial text-3xl text-[#f4f2ed]">
+              Calibre GX-01 Allocation
+            </h3>
+
+            {inquirySent ? (
+              <div className="mt-6 py-6 border-t border-white/10">
+                <p className="text-sm text-[#7ee8fa] font-mono-tech">
+                  DOSSIER REGISTERED.
+                </p>
+                <p className="text-xs text-[#f4f2ed]/75 mt-2 leading-relaxed">
+                  Our Geneva concierge will transmit serial availability and the Calibre GX-01
+                  inspection dossier to your private address.
+                </p>
+                <button
+                  onClick={() => setInquiryOpen(false)}
+                  className="mt-6 w-full py-3 bg-[#f4f2ed] text-[#06070a] font-mono-tech text-xs tracking-[0.22em] uppercase cursor-pointer"
+                >
+                  RETURN TO INSTRUMENT
+                </button>
+              </div>
+            ) : (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setInquirySent(true);
+                }}
+                className="mt-5 space-y-4"
+              >
+                <p className="text-xs text-[#f4f2ed]/70 leading-relaxed">
+                  Register interest for the numbered 2026 restoration batch (limited to 50 pieces).
+                </p>
+                <div>
+                  <label className="block text-[10px] font-mono-tech tracking-[0.2em] text-[#f4f2ed]/60 mb-1.5">
+                    COLLECTOR NAME
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Henri de Saint-Exupéry"
+                    className="w-full bg-white/5 border border-white/15 px-3.5 py-2.5 text-sm text-[#f4f2ed] focus:outline-none focus:border-[#e3be68]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-mono-tech tracking-[0.2em] text-[#f4f2ed]/60 mb-1.5">
+                    PRIVATE EMAIL
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    placeholder="collector@domain.ch"
+                    className="w-full bg-white/5 border border-white/15 px-3.5 py-2.5 text-sm text-[#f4f2ed] focus:outline-none focus:border-[#e3be68]"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="w-full py-3.5 bg-[#f4f2ed] text-[#06070a] font-mono-tech text-xs font-medium tracking-[0.22em] uppercase hover:bg-white transition-colors cursor-pointer"
+                >
+                  TRANSMIT INQUIRY
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

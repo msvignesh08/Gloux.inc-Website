@@ -1,0 +1,212 @@
+@import "tailwindcss";
+
+:root {
+  --font-serif: 'Playfair Display', Georgia, serif;
+  --font-sans: 'Lato', -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', monospace;
+}
+
+html {
+  scroll-behavior: auto;
+  background-color: #08121f;
+  color: #f4f2ed;
+  font-family: var(--font-sans);
+  overflow-x: hidden;
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  background-color: #08121f;
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+  -webkit-user-select: none;
+  -moz-user-select: none;
+  -ms-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+*:not(input):not(textarea) {
+  -webkit-user-select: none;
+  -moz-user-select: none;
+  -ms-user-select: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+input,
+textarea {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.font-editorial {
+  font-family: var(--font-serif);
+}
+
+.font-tech {
+  font-family: var(--font-sans);
+}
+
+.font-mono-tech {
+  font-family: var(--font-mono);
+}
+
+/* Subtle paper texture overlay for Scene 01 Blueprint */
+.drafting-paper-grain {
+  background-color: #efe8da;
+  background-image:
+    radial-gradient(rgba(55, 48, 38, 0.055) 1px, transparent 0),
+    radial-gradient(rgba(120, 102, 78, 0.04) 1px, transparent 0),
+    linear-gradient(180deg, rgba(255, 252, 245, 0.65) 0%, rgba(235, 226, 208, 0.5) 100%);
+  background-size: 24px 24px, 13px 13px, 100% 100%;
+  background-position: 0 0, 6px 6px, 0 0;
+}
+
+/* ==========================================================================
+   LIQUID GLASS & SPECTRAL EDGE DIFFRACTION SURFACES (LIGHT & MEDIUM)
+   ========================================================================== */
+.liquid-glass,
+.liquid-glass-light,
+.liquid-glass-btn {
+  position: relative;
+  isolation: isolate;
+}
+
+/* Light liquid glass: airy translucency for HUD toggles, scene chips, & cards */
+.liquid-glass-light {
+  background: linear-gradient(
+    138deg,
+    rgba(255, 255, 255, 0.115) 0%,
+    rgba(195, 220, 248, 0.055) 48%,
+    rgba(255, 218, 165, 0.065) 100%
+  );
+  backdrop-filter: blur(18px) saturate(165%) brightness(1.06);
+  -webkit-backdrop-filter: blur(18px) saturate(165%) brightness(1.06);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    inset 0 -1px 0 rgba(140, 200, 255, 0.14),
+    0 14px 36px rgba(3, 8, 18, 0.42);
+}
+
+/* Medium liquid glass: richer optical depth for hero panels, drawers & modals */
+.liquid-glass {
+  background: linear-gradient(
+    142deg,
+    rgba(22, 28, 42, 0.62) 0%,
+    rgba(12, 16, 26, 0.54) 55%,
+    rgba(24, 22, 34, 0.58) 100%
+  );
+  backdrop-filter: blur(26px) saturate(175%) contrast(1.04);
+  -webkit-backdrop-filter: blur(26px) saturate(175%) contrast(1.04);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 1px 0 0 rgba(255, 214, 150, 0.12),
+    inset -1px 0 0 rgba(125, 210, 255, 0.12),
+    inset 0 -1px 0 rgba(170, 185, 255, 0.10),
+    0 24px 68px rgba(2, 6, 15, 0.62);
+}
+
+/* Prismatic spectral diffraction hairline border around glass edges */
+.liquid-glass::before,
+.liquid-glass-light::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(
+    126deg,
+    rgba(255, 246, 228, 0.58) 0%,
+    rgba(255, 206, 132, 0.34) 22%,
+    rgba(130, 222, 255, 0.34) 50%,
+    rgba(196, 178, 255, 0.28) 74%,
+    rgba(255, 255, 255, 0.46) 100%
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* Secondary inner caustics highlight sweeping gently across top-left edge */
+.liquid-glass::after {
+  content: '';
+  position: absolute;
+  inset: 1px;
+  border-radius: inherit;
+  background: radial-gradient(
+    120% 75% at 10% 0%,
+    rgba(255, 244, 222, 0.11) 0%,
+    rgba(135, 212, 255, 0.04) 42%,
+    transparent 74%
+  );
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* Interactive edge diffraction highlight for buttons */
+.liquid-glass-btn {
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.12) 0%,
+    rgba(180, 215, 255, 0.05) 60%,
+    rgba(255, 210, 145, 0.08) 100%
+  );
+  backdrop-filter: blur(14px) saturate(155%);
+  -webkit-backdrop-filter: blur(14px) saturate(155%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.26),
+    0 8px 22px rgba(2, 6, 14, 0.35);
+}
+
+.liquid-glass-btn::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(
+    120deg,
+    rgba(255, 225, 170, 0.52),
+    rgba(135, 220, 255, 0.36),
+    rgba(255, 255, 255, 0.42)
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+}
+
+/* Custom scrollbar */
+::-webkit-scrollbar {
+  width: 5px;
+}
+::-webkit-scrollbar-track {
+  background: #111215;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(244, 242, 237, 0.22);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(244, 242, 237, 0.45);
+}
+
+@keyframes pulseGlow {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.animate-pulse-subtle {
+  animation: pulseGlow 3.2s ease-in-out infinite;
+}
